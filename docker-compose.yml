@@ -1,5 +1,5 @@
 # Checkreel - Synology Container Manager project
-# Edit the paths on the LEFT side of each volume to match your NAS.
+# Edit the destination path (/volume1/DCP) and the password before starting.
 services:
   checkreel:
     image: ghcr.io/amstelson/checkreel:latest
@@ -12,24 +12,18 @@ services:
       TZ: Europe/Bratislava
       APP_USER: kino
       APP_PASSWORD: change-me          # leave empty to disable the login
+      # Checkreel finds USB / eSATA drives itself. Only these folders are ever shown.
+      SOURCE_GLOB: /host/volumeUSB*/usbshare*,/host/volumeSATA*/satashare*
     volumes:
-      # USB drives, read-only so the app can never modify a delivery drive.
-      # rslave lets a drive that is plugged in AFTER the container started show up.
+      # The NAS root, read-only. It always exists, so the container starts even
+      # with no drive plugged in, and rslave makes drives plugged in later appear.
       - type: bind
-        source: /volumeUSB1
-        target: /sources/USB1
+        source: /
+        target: /host
         read_only: true
         bind:
           propagation: rslave
-          create_host_path: true
-      - type: bind
-        source: /volumeUSB2
-        target: /sources/USB2
-        read_only: true
-        bind:
-          propagation: rslave
-          create_host_path: true
-      # Where DCPs are copied to (a shared folder on the NAS)
+      # Where copies go (a shared folder on the NAS)
       - /volume1/DCP:/dest
       # App settings, job history and reports
       - /volume1/docker/checkreel:/config

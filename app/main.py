@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import glob
 import os
 import re
 import secrets
@@ -16,13 +17,16 @@ from . import checksums, dcp
 from .engine import Engine, new_job
 
 SOURCE_DIR = os.path.abspath(os.environ.get("SOURCE_DIR", "/sources"))
+# Optional: find drives by pattern instead of using SOURCE_DIR's subfolders.
+# On Synology mount the NAS root read-only at /host and use
+#   SOURCE_GLOB=/host/volumeUSB*/usbshare*,/host/volumeSATA*/satashare*
+SOURCE_GLOB = os.environ.get("SOURCE_GLOB", "").strip()
 DEST_DIR = os.path.abspath(os.environ.get("DEST_DIR", "/dest"))
 CONFIG_DIR = os.path.abspath(os.environ.get("CONFIG_DIR", "/config"))
 APP_USER = os.environ.get("APP_USER", "")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
-ROOTS = {"source": SOURCE_DIR, "dest": DEST_DIR}
 
 os.makedirs(CONFIG_DIR, exist_ok=True)
 engine = Engine(CONFIG_DIR)
@@ -45,19 +49,79 @@ async def basic_auth(request: Request, call_next):
     return await call_next(request)
 
 
+def _drive_name(path: str) -> str:
+    parent = os.path.basename(os.path.dirname(path))     # volumeUSB1
+    share = os.path.basename(path)                       # usbshare / usbshare1-2
+    base = parent[6:] if parent.lower().startswith("volume") else parent
+    return base if share in ("usbshare", "satashare") else f"{base}-{share}"
+
+
+def _has_content(path: str) -> bool:
+    try:
+        with os.scandir(path) as it:
+            return any(True for _ in it)
+    except OSError:
+        return False
+
+
+def drives() -> dict[str, str]:
+    """Drive name -> absolute path of every drive that is currently plugged in."""
+    out: dict[str, str] = {}
+    if SOURCE_GLOB:
+        for pat in SOURCE_GLOB.split(","):
+            for p in sorted(glob.glob(pat.strip())):
+                # DSM can leave an empty folder behind after a drive is ejected
+                if os.path.isdir(p) and (os.path.ismount(p) or _has_content(p)):
+                    out[_drive_name(p)] = p
+    elif os.path.isdir(SOURCE_DIR):
+        for n in sorted(os.listdir(SOURCE_DIR)):
+            p = os.path.join(SOURCE_DIR, n)
+            if not n.startswith(".") and os.path.isdir(p):
+                out[n] = p
+    return out
+
+
+def _inside(full: str, base: str) -> bool:
+    return os.path.commonpath([full, base]) == base
+
+
 def resolve(root: str, rel: str) -> str:
-    if root not in ROOTS:
+    rel = (rel or "").strip().strip("/")
+    if root == "source":
+        if not rel:
+            raise HTTPException(400, "Pick a drive or folder, not the top level")
+        name, _, rest = rel.partition("/")
+        d = drives().get(name)
+        if not d:
+            raise HTTPException(404, f"Drive '{name}' not found - was it unplugged?")
+        base = os.path.realpath(d)
+    elif root == "dest":
+        base, rest = os.path.realpath(DEST_DIR), rel
+    else:
         raise HTTPException(400, "Unknown root")
-    base = ROOTS[root]
-    rel = (rel or "").strip().lstrip("/")
-    full = os.path.realpath(os.path.join(base, rel))
-    if os.path.commonpath([full, os.path.realpath(base)]) != os.path.realpath(base):
+    full = os.path.realpath(os.path.join(base, rest))
+    if not _inside(full, base):
         raise HTTPException(400, "Path outside allowed folder")
     return full
 
 
+def drive_root_of(full: str) -> str:
+    for d in drives().values():
+        rd = os.path.realpath(d)
+        if _inside(full, rd):
+            return rd
+    return os.path.dirname(full)
+
+
 def rel_of(root: str, full: str) -> str:
-    r = os.path.relpath(full, os.path.realpath(ROOTS[root]))
+    if root == "source":
+        for name, d in drives().items():
+            rd = os.path.realpath(d)
+            if _inside(full, rd):
+                r = os.path.relpath(full, rd)
+                return name if r == "." else f"{name}/{r}"
+        return os.path.basename(full)
+    r = os.path.relpath(full, os.path.realpath(DEST_DIR))
     return "" if r == "." else r
 
 
@@ -133,6 +197,13 @@ def info():
 
 @app.get("/api/browse")
 def browse(root: str, path: str = ""):
+    if root == "source" and not path.strip("/"):
+        entries = []
+        for name, d in drives().items():
+            pkg = dcp.parse_package(d) if dcp.is_package(d) else None
+            entries.append({"name": name, "type": "dir", "drive": True, "dcp": bool(pkg),
+                            "titles": pkg.titles if pkg else [], "standard": pkg.standard if pkg else None})
+        return {"root": root, "path": "", "entries": entries, "here_is_dcp": False, "here": None}
     full = resolve(root, path)
     if not os.path.isdir(full):
         raise HTTPException(404, "Folder not found (drive unplugged?)")
@@ -192,14 +263,13 @@ def create_job(req: JobRequest):
     if not os.path.exists(src_full):
         raise HTTPException(404, "Source not found")
     if req.kind == "verify":
-        job = new_job("verify", f"{req.root}:/{rel_of(req.root, src_full)}", src_full, ROOTS[req.root])
+        job = new_job("verify", f"{req.root}:/{rel_of(req.root, src_full)}", src_full,
+                      drive_root_of(src_full) if req.root == "source" else os.path.realpath(DEST_DIR))
         return engine.submit(job).public()
     if req.kind not in ("copy", "extract") or req.root != "source":
         raise HTTPException(400, "Copy jobs must start from the source drives")
     if req.kind == "extract" and not (os.path.isfile(src_full) and src_full.lower().endswith(".zip")):
         raise HTTPException(400, "Extract works on .zip files only")
-    if src_full == os.path.realpath(SOURCE_DIR):
-        raise HTTPException(400, "Pick a drive or folder, not the top level")
     default = os.path.basename(src_full)
     if req.kind == "extract":
         default = os.path.splitext(default)[0]
@@ -211,7 +281,7 @@ def create_job(req: JobRequest):
     for j in engine.list():
         if j["status"] in ("queued", "running") and j.get("dest") == f"/{rel_of('dest', dest_full)}":
             raise HTTPException(409, "Another job is already writing to that destination")
-    job = new_job(req.kind, f"/{rel_of('source', src_full)}", src_full, SOURCE_DIR,
+    job = new_job(req.kind, f"/{rel_of('source', src_full)}", src_full, drive_root_of(src_full),
                   dest=f"/{rel_of('dest', dest_full)}", dest_abs=dest_full, overwrite=req.overwrite)
     return engine.submit(job).public()
 

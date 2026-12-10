@@ -46,14 +46,15 @@ Files with no reference are still verified copy against drive. In *Verify only* 
 3. Edit the compose file before starting it:
    - `APP_PASSWORD`: set a password, or leave it empty for no login
    - `/volume1/DCP`: your destination shared folder
-   - add or remove `/volumeUSB*` entries to match the number of USB ports on your NAS
 4. Start the project and open `http://<nas-ip>:8580`.
 
 ### USB drives
 
-DSM mounts USB drives at `/volumeUSB1/usbshare`, `/volumeUSB2/usbshare` and so on. The compose file mounts those folders with `rslave` propagation, so a drive plugged in after the container started should appear after a **Refresh** in the app.
+DSM mounts USB drives at `/volumeUSB1/usbshare`, eSATA drives at `/volumeSATA1/satashare`, and so on. Those folders only exist while a drive is plugged in, so they can't be mounted into the container directly: the container would refuse to start with no drive present.
 
-**Test this once on your NAS.** If a newly plugged-in drive does not appear, restart the container (Container Manager → Project → Action → Restart) after plugging the drive in.
+Instead, the compose file mounts the NAS root **read-only** at `/host` with `rslave` propagation, and Checkreel finds the drives itself using `SOURCE_GLOB`. The app only ever lists and opens folders that match that pattern, and paths or links that try to leave a drive are blocked. A drive plugged in while the container is running appears after **Refresh**.
+
+If your DSM refuses `propagation: rslave` (error *"not a shared or slave mount"*), delete the two `bind:` / `propagation:` lines. Drives will then appear only after you restart the container.
 
 DCP drives are usually ext2/ext3. DSM can read ext3/ext4, NTFS, FAT32 and exFAT.
 
@@ -68,7 +69,8 @@ Instead of pulling the image, you can build it on the NAS. Copy this whole folde
 | `APP_USER` | *(empty)* | Login user name; empty means any user name is accepted |
 | `APP_PASSWORD` | *(empty)* | Login password; empty disables the login |
 | `PORT` | `8580` | Web port inside the container |
-| `SOURCE_DIR` | `/sources` | Each subfolder is shown as a drive |
+| `SOURCE_GLOB` | *(empty)* | Comma-separated patterns that find drives, e.g. `/host/volumeUSB*/usbshare*` |
+| `SOURCE_DIR` | `/sources` | Used when `SOURCE_GLOB` is empty: each subfolder is shown as a drive |
 | `DEST_DIR` | `/dest` | Where copies go |
 | `CONFIG_DIR` | `/config` | Job history and reports |
 | `TZ` | | Time zone for the reports |
