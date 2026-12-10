@@ -31,7 +31,7 @@ app = FastAPI(title="Checkreel", docs_url=None, redoc_url=None)
 
 @app.middleware("http")
 async def basic_auth(request: Request, call_next):
-    if APP_PASSWORD and request.url.path != "/health":
+    if APP_PASSWORD and request.url.path not in ("/health", "/icon.png"):
         ok = False
         hdr = request.headers.get("authorization", "")
         if hdr.startswith("Basic "):
@@ -113,6 +113,11 @@ def health():
 @app.get("/")
 def index():
     return FileResponse(os.path.join(STATIC, "index.html"))
+
+
+@app.get("/icon.png")
+def icon():
+    return FileResponse(os.path.join(STATIC, "icon.png"), media_type="image/png")
 
 
 @app.get("/api/info")
