@@ -15,12 +15,15 @@ services:
       # Checkreel finds USB / eSATA drives itself. Only these folders are ever shown.
       SOURCE_GLOB: /host/volumeUSB*/usbshare*,/host/volumeSATA*/satashare*
     volumes:
-      # The NAS root, read-only. It always exists, so the container starts even
-      # with no drive plugged in, and rslave makes drives plugged in later appear.
+      # The NAS root. It always exists, so the container starts even with no
+      # drive plugged in, and rslave makes drives plugged in later appear.
+      # Checkreel only ever opens the drive folders matched by SOURCE_GLOB.
+      # read_only: false is needed to copy FROM the NAS TO a drive. If you only
+      # ever copy drives -> NAS, set it to true as an extra safety layer.
       - type: bind
         source: /
         target: /host
-        read_only: true
+        read_only: false
         bind:
           propagation: rslave
       # Where copies go (a shared folder on the NAS)

@@ -1,6 +1,6 @@
 # Checkreel
 
-A small web app for a Synology NAS (or any Docker host) that copies DCPs, zipped DCPs and other delivery files from USB drives to the NAS and **verifies every copy**.
+A small web app for a Synology NAS (or any Docker host) that copies DCPs, zipped DCPs and other delivery files between USB drives and the NAS, in either direction, and **verifies every copy**.
 
 ## What it does
 
@@ -10,9 +10,10 @@ A small web app for a Synology NAS (or any Docker host) that copies DCPs, zipped
   2. Reads every copied file **back from the NAS disk**, bypassing the cache, and compares it with the drive.
   3. Checks each file against every reference hash that exists for it (see below).
 - **Extract + verify** (zip files): unpacks a zip from the drive straight onto the NAS. The zip's CRC-32 values are checked while it unpacks. Every extracted file is then read back, and a DCP inside the zip is checked against its PKL. If the zip holds a single top folder, its contents go directly into the destination folder, so you don't end up with `Movie/Movie/`.
+- **Copy to drive + verify**: the same in the other direction, NAS → external drive. In the *USB drives* tab, open the drive folder and click **Copy NAS files here**, then pick the DCP or file in the *NAS* tab. The copy is read back from the drive and checked, and the report is saved on the drive next to the copied folder.
 - **Verify only**: checks files where they are, either on the drive before copying or on the NAS later (for example a periodic library check).
 - A text report for every job. Reports are kept in the app, and a copy is saved next to the copied folder as `<name>.checkreel-report.txt`.
-- The USB drives are mounted **read-only**, so the app can never change a delivery drive.
+- Checkreel never writes to the drive it is copying from, and only writes to a drive when you choose *Copy to drive*.
 - Optional login (HTTP basic auth).
 
 ### Reference hashes it checks against
@@ -52,7 +53,9 @@ Files with no reference are still verified copy against drive. In *Verify only* 
 
 DSM mounts USB drives at `/volumeUSB1/usbshare`, eSATA drives at `/volumeSATA1/satashare`, and so on. Those folders only exist while a drive is plugged in, so they can't be mounted into the container directly: the container would refuse to start with no drive present.
 
-Instead, the compose file mounts the NAS root **read-only** at `/host` with `rslave` propagation, and Checkreel finds the drives itself using `SOURCE_GLOB`. The app only ever lists and opens folders that match that pattern, and paths or links that try to leave a drive are blocked. A drive plugged in while the container is running appears after **Refresh**.
+Instead, the compose file mounts the NAS root at `/host` with `rslave` propagation, and Checkreel finds the drives itself using `SOURCE_GLOB`. The app only ever lists and opens folders that match that pattern, and paths or links that try to leave a drive are blocked. A drive plugged in while the container is running appears after **Refresh**.
+
+The mount is read-write so that *Copy to drive* works. If you only ever copy drives → NAS, set `read_only: true` on that mount. The drives then can't be written to at all, and Checkreel tells you so if you try *Copy to drive*.
 
 If your DSM refuses `propagation: rslave` (error *"not a shared or slave mount"*), delete the two `bind:` / `propagation:` lines. Drives will then appear only after you restart the container.
 

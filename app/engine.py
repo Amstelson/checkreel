@@ -537,7 +537,7 @@ class Engine:
         os.makedirs(parent, exist_ok=True)
         free = shutil.disk_usage(parent).free
         if free < total + 512 * 1024 * 1024:
-            raise RuntimeError(f"Not enough space on the NAS: need {human(total)}, {human(free)} free")
+            raise RuntimeError(f"Not enough space at the destination: need {human(total)}, {human(free)} free")
 
     @staticmethod
     def _judge(fr: FileResult, copy: bool, extracted: bool = False):
@@ -545,13 +545,13 @@ class Engine:
             return  # already failed earlier (missing file, damaged zip entry)
         bad, good = [], []
         if copy and fr.source_sha1 and fr.dest_sha1 and fr.source_sha1 != fr.dest_sha1:
-            bad.append("NAS copy differs from what was read from the drive - copy again")
+            bad.append("Copy differs from what was read from the source - copy again")
         if fr.pkl_sha1:
             actual = fr.dest_sha1 or fr.source_sha1
             if actual == fr.pkl_sha1:
                 good.append("matches DCP PKL hash")
             elif copy and fr.source_sha1 != fr.pkl_sha1:
-                bad.append("Does not match the DCP PKL hash - the DCP on the drive is damaged"
+                bad.append("Does not match the DCP PKL hash - the source DCP is damaged"
                            + (" (zip was made from a bad DCP)" if extracted else ""))
             else:
                 bad.append("Does not match the DCP PKL hash")
@@ -560,7 +560,7 @@ class Engine:
             if fr.ref_actual == fr.ref_hash:
                 good.append(f"matches {name}")
             elif copy:
-                bad.append(f"Does not match {name} - the file on the drive is damaged (or the checksum file is wrong)")
+                bad.append(f"Does not match {name} - the source file is damaged (or the checksum file is wrong)")
             else:
                 bad.append(f"Does not match {name}")
         if fr.zip_status == "bad":
@@ -637,7 +637,7 @@ class Engine:
             if f.source_sha1:
                 lines.append(f"            {'from zip' if job.kind == 'extract' else 'source'}:     {f.source_sha1}")
             if f.dest_sha1:
-                lines.append(f"            {'on disk' if job.kind == 'verify' else 'NAS'}:        {f.dest_sha1}")
+                lines.append(f"            {'on disk' if job.kind == 'verify' else 'copy'}:       {f.dest_sha1}")
             if f.note:
                 lines.append(f"            {f.note}")
         text = "\n".join(lines) + "\n"

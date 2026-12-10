@@ -117,7 +117,7 @@ async function api(url, opts) {
 }
 
 const state = { root: "source", path: { source: "", dest: "" }, listing: null, sel: null,
-                destFolder: store.get("destFolder", ""), open: new Set() };
+                destFolder: store.get("destFolder", ""), driveTarget: store.get("driveTarget", ""), open: new Set() };
 
 // ------------------------------------------------------------------ browser
 async function load() {
@@ -141,12 +141,15 @@ function renderCrumbs() {
   let html = `<a data-p="">${root === "source" ? "Drives" : "NAS"}</a>`;
   parts.forEach((p, i) => { html += ` / <a data-p="${esc(parts.slice(0, i + 1).join("/"))}">${esc(p)}</a>`; });
   html += `<span class="tools">`;
-  if (root === "dest") html += `<button class="btn small" id="useDest">Ingest into this folder</button>`;
+  if (root === "dest") html += `<button class="btn small" id="useDest">Copy drive files here</button>`;
+  if (root === "source" && path) html += `<button class="btn small" id="useDrive">Copy NAS files here</button>`;
   html += `<button class="btn small" id="refresh">Refresh</button></span>`;
   $("#crumbs").innerHTML = html;
   $("#refresh").onclick = load;
   const ud = $("#useDest");
-  if (ud) ud.onclick = () => { state.destFolder = path; store.set("destFolder", path); ud.textContent = "Destination set ✓"; };
+  if (ud) ud.onclick = () => { state.destFolder = path; store.set("destFolder", path); ud.textContent = "Destination set \u2713"; };
+  const uv = $("#useDrive");
+  if (uv) uv.onclick = () => { state.driveTarget = path; store.set("driveTarget", path); uv.textContent = "Drive destination set \u2713"; };
 }
 
 function renderList() {
@@ -239,7 +242,7 @@ async function renderAction() {
   if (state.root === "source") {
     html += `
       <div class="field"><label>Copy into</label><div class="sub">NAS:/${esc(state.destFolder || "")}
-        <span style="color:var(--muted)">(change in the NAS tab)</span></div></div>
+        <span style="color:var(--muted)">(to change: open a folder in the NAS tab, click &ldquo;Copy drive files here&rdquo;)</span></div></div>
       ${isZip ? `<div class="field"><label>Zip</label><div class="chkrow">
           <label class="chk"><input type="radio" name="zipMode" value="extract" checked> extract onto the NAS</label>
           <label class="chk"><input type="radio" name="zipMode" value="copy"> keep as .zip</label></div></div>` : ""}
@@ -252,8 +255,15 @@ async function renderAction() {
     if (isTopDrive) html += `<div class="hint" style="padding:8px 0 0">This copies the whole drive. Open it (double-click) to pick a single DCP or file.</div>`;
     if (isZip && entry.zip.encrypted) html += `<div class="hint" style="padding:8px 0 0">Password-protected zip: it can be copied as .zip, but not extracted here.</div>`;
   } else {
-    html += `<div class="buttons"><button class="btn primary" id="goVerify">Verify</button></div>
-      <div class="hint" style="padding:8px 0 0">Checks DCPs against their PKL, files against any .md5 / .sha1 / .sha256 / .mhl checksum files, and runs a test on zip files.</div>`;
+    html += `
+      <div class="field"><label>Copy to drive</label><div class="sub">${state.driveTarget ? "Drive:/" + esc(state.driveTarget) : "<span style='color:var(--muted)'>not set - open a drive folder in the USB drives tab and click \u201cCopy NAS files here\u201d</span>"}</div></div>
+      <div class="field"><label>${entry.type === "file" ? "File name" : "Folder name"}</label><input type="text" id="destName" value="${esc(entry.name)}"></div>
+      <div class="buttons">
+        <button class="btn primary" id="goToDrive" ${state.driveTarget ? "" : "disabled"}>Copy to drive + verify</button>
+        <button class="btn" id="goVerify">Verify on NAS</button>
+        <label class="chk"><input type="checkbox" id="overwrite"> overwrite if exists</label>
+      </div>
+      <div class="hint" style="padding:8px 0 0">Verify checks DCPs against their PKL, files against any .md5 / .sha1 / .sha256 / .mhl checksum files, and tests zip files.</div>`;
   }
   html += `<div class="err" id="actErr"></div>`;
   box.innerHTML = html;
@@ -270,6 +280,8 @@ async function renderAction() {
     $("#goCopy").textContent = mode() === "extract" ? "Extract + verify" : "Copy + verify";
   });
   if (c) c.onclick = () => go({ kind: isZip && mode() === "extract" ? "extract" : "copy", root: "source", path, dest_folder: state.destFolder, dest_name: $("#destName").value, overwrite: $("#overwrite").checked });
+  const td = $("#goToDrive");
+  if (td) td.onclick = () => go({ kind: "copy", root: "dest", path, target: "source", dest_folder: state.driveTarget, dest_name: $("#destName").value, overwrite: $("#overwrite").checked });
   const v = $("#goVerify");
   if (v) v.onclick = () => go({ kind: "verify", root: state.root, path });
 
@@ -323,7 +335,7 @@ async function renderJobs(jobs) {
     const done = !["running", "queued"].includes(j.status);
     return `<div class="job" data-id="${esc(j.id)}">
       <div class="top"><div class="jt">${({copy: "Copy", extract: "Extract", verify: "Verify"})[j.kind]}: ${esc(titles)}</div><span class="badge ${cls}">${label}</span></div>
-      <div class="path">${esc(j.source)}${j.dest ? " → NAS:" + esc(j.dest) : ""}</div>
+      <div class="path">${esc(j.source)}${j.dest ? " \u2192 " + esc(j.dest) : ""}</div>
       ${body}
       <div class="jb">
         ${!done ? `<button class="btn small" data-act="cancel">Cancel</button>` : ""}

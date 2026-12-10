@@ -250,11 +250,20 @@ def size(root: str, path: str):
 
 class JobRequest(BaseModel):
     kind: str                 # copy | extract | verify
-    root: str = "source"
+    root: str = "source"      # where `path` is: source (drives) | dest (NAS)
     path: str
-    dest_folder: str = ""     # folder inside DEST_DIR
+    target: str = "dest"      # where to copy to: dest (NAS) | source (a drive)
+    dest_folder: str = ""     # folder inside the target
     dest_name: str = ""       # name of the new folder/file
     overwrite: bool = False
+
+
+def label(root: str, full: str) -> str:
+    return ("NAS:/" if root == "dest" else "Drive:/") + rel_of(root, full)
+
+
+def stop_root(root: str, full: str) -> str:
+    return drive_root_of(full) if root == "source" else os.path.realpath(DEST_DIR)
 
 
 @app.post("/api/jobs")
@@ -263,26 +272,35 @@ def create_job(req: JobRequest):
     if not os.path.exists(src_full):
         raise HTTPException(404, "Source not found")
     if req.kind == "verify":
-        job = new_job("verify", f"{req.root}:/{rel_of(req.root, src_full)}", src_full,
-                      drive_root_of(src_full) if req.root == "source" else os.path.realpath(DEST_DIR))
+        job = new_job("verify", label(req.root, src_full), src_full, stop_root(req.root, src_full))
         return engine.submit(job).public()
-    if req.kind not in ("copy", "extract") or req.root != "source":
-        raise HTTPException(400, "Copy jobs must start from the source drives")
+    if req.kind not in ("copy", "extract"):
+        raise HTTPException(400, "Unknown job type")
+    if req.target not in ("dest", "source") or req.target == req.root:
+        raise HTTPException(400, "Copy from a drive to the NAS, or from the NAS to a drive")
     if req.kind == "extract" and not (os.path.isfile(src_full) and src_full.lower().endswith(".zip")):
         raise HTTPException(400, "Extract works on .zip files only")
-    default = os.path.basename(src_full)
+    default = os.path.basename(src_full) or "NAS"
     if req.kind == "extract":
         default = os.path.splitext(default)[0]
     name = clean_name(req.dest_name or default)
-    dest_parent = resolve("dest", req.dest_folder)
+    if req.target == "source" and not req.dest_folder.strip("/"):
+        raise HTTPException(400, "Choose a drive to copy to: open it in the USB drives tab and click 'Copy NAS files here'")
+    dest_parent = resolve(req.target, req.dest_folder)
+    if not os.path.isdir(dest_parent):
+        raise HTTPException(404, "Destination folder not found")
+    if not os.access(dest_parent, os.W_OK):
+        raise HTTPException(400, "Cannot write there. If it is a USB drive: the drives are mounted read-only - "
+                                 "set read_only: false on the / mount in docker-compose.yml (see README)")
     dest_full = os.path.join(dest_parent, name)
-    if os.path.commonpath([dest_full, os.path.realpath(DEST_DIR)]) != os.path.realpath(DEST_DIR):
-        raise HTTPException(400, "Bad destination")
+    dest_label = label(req.target, dest_full)
+    if os.path.realpath(dest_full) == src_full or os.path.commonpath([dest_full, src_full]) == src_full:
+        raise HTTPException(400, "Cannot copy a folder into itself")
     for j in engine.list():
-        if j["status"] in ("queued", "running") and j.get("dest") == f"/{rel_of('dest', dest_full)}":
+        if j["status"] in ("queued", "running") and j.get("dest") == dest_label:
             raise HTTPException(409, "Another job is already writing to that destination")
-    job = new_job(req.kind, f"/{rel_of('source', src_full)}", src_full, drive_root_of(src_full),
-                  dest=f"/{rel_of('dest', dest_full)}", dest_abs=dest_full, overwrite=req.overwrite)
+    job = new_job(req.kind, label(req.root, src_full), src_full, stop_root(req.root, src_full),
+                  dest=dest_label, dest_abs=dest_full, overwrite=req.overwrite)
     return engine.submit(job).public()
 
 
