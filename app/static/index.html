@@ -170,7 +170,8 @@ function renderList() {
       html += `<div class="row ${isSel ? "sel" : ""}" data-name="${esc(e.name)}" data-dir="1">
         <span class="ico">${ico}</span>
         <div class="name"><div>${esc(e.name)}</div>${e.dcp ? `<div class="sub">${esc(e.titles.join(" · ") || "untitled")}</div>` : ""}</div>
-        ${e.dcp ? `<span class="badge b-dcp">DCP ${esc(e.standard)}</span>` : ""}</div>`;
+        ${e.dcp ? `<span class="badge b-dcp">DCP ${esc(e.standard)}</span>` : ""}
+        <button class="btn small" data-open="1" title="Open folder">Open \u203a</button></div>`;
     } else {
       const ICO = { zip: "&#128230;", video: "&#127916;", audio: "&#127925;", image: "&#128444;", checksum: "&#128273;", file: "&#128196;" };
       const z = e.zip;
@@ -191,8 +192,17 @@ function renderList() {
   $("#list").innerHTML = html;
 }
 
+function openDir(name) {
+  const p = state.path[state.root];
+  state.path[state.root] = p ? `${p}/${name}` : name;
+  load();
+}
 $("#list").addEventListener("click", ev => {
   const row = ev.target.closest(".row"); if (!row) return;
+  // drives at the top level and the Open button go straight into the folder
+  if (ev.target.closest("[data-open]") || (state.root === "source" && !state.path.source && row.dataset.dir)) {
+    openDir(row.dataset.name); return;
+  }
   state.sel = row.dataset.here ? "." : row.dataset.name;
   // toggle the class instead of re-rendering, so double-click still hits the same element
   document.querySelectorAll("#list .row.sel").forEach(r => r.classList.remove("sel"));
@@ -200,10 +210,8 @@ $("#list").addEventListener("click", ev => {
   renderAction();
 });
 $("#list").addEventListener("dblclick", ev => {
-  const row = ev.target.closest(".row"); if (!row || !row.dataset.dir) return;
-  const p = state.path[state.root];
-  state.path[state.root] = p ? `${p}/${row.dataset.name}` : row.dataset.name;
-  load();
+  const row = ev.target.closest(".row"); if (!row || !row.dataset.dir || ev.target.closest("[data-open]")) return;
+  openDir(row.dataset.name);
 });
 $("#crumbs").addEventListener("click", ev => {
   const a = ev.target.closest("a"); if (!a) return;
@@ -252,7 +260,7 @@ async function renderAction() {
         <button class="btn" id="goVerify">Verify on drive only</button>
         <label class="chk"><input type="checkbox" id="overwrite"> overwrite if exists</label>
       </div>`;
-    if (isTopDrive) html += `<div class="hint" style="padding:8px 0 0">This copies the whole drive. Open it (double-click) to pick a single DCP or file.</div>`;
+    if (isTopDrive) html += `<div class="hint" style="padding:8px 0 0">This copies the whole drive. Click <b>Open folder</b> to pick a single DCP or file.</div>`;
     if (isZip && entry.zip.encrypted) html += `<div class="hint" style="padding:8px 0 0">Password-protected zip: it can be copied as .zip, but not extracted here.</div>`;
   } else {
     html += `
@@ -264,6 +272,9 @@ async function renderAction() {
         <label class="chk"><input type="checkbox" id="overwrite"> overwrite if exists</label>
       </div>
       <div class="hint" style="padding:8px 0 0">Verify checks DCPs against their PKL, files against any .md5 / .sha1 / .sha256 / .mhl checksum files, and tests zip files.</div>`;
+  }
+  if (entry.type === "dir" && state.sel !== ".") {
+    html = html.replace('<div class="buttons">', `<div class="buttons"><button class="btn" id="goOpen">Open folder \u203a</button>`);
   }
   html += `<div class="err" id="actErr"></div>`;
   box.innerHTML = html;
@@ -280,6 +291,8 @@ async function renderAction() {
     $("#goCopy").textContent = mode() === "extract" ? "Extract + verify" : "Copy + verify";
   });
   if (c) c.onclick = () => go({ kind: isZip && mode() === "extract" ? "extract" : "copy", root: "source", path, dest_folder: state.destFolder, dest_name: $("#destName").value, overwrite: $("#overwrite").checked });
+  const go2 = $("#goOpen");
+  if (go2) go2.onclick = () => openDir(entry.name);
   const td = $("#goToDrive");
   if (td) td.onclick = () => go({ kind: "copy", root: "dest", path, target: "source", dest_folder: state.driveTarget, dest_name: $("#destName").value, overwrite: $("#overwrite").checked });
   const v = $("#goVerify");

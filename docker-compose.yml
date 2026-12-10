@@ -5,6 +5,7 @@ services:
     image: ghcr.io/amstelson/checkreel:latest
     # build: .
     container_name: checkreel
+    pull_policy: always              # Stop + Build in Container Manager fetches the newest version
     restart: unless-stopped
     ports:
       - "8580:8580"
