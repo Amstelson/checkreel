@@ -1,10 +1,10 @@
-# DCP Ingest - Synology Container Manager project
+# Checkreel - Synology Container Manager project
 # Edit the paths on the LEFT side of each volume to match your NAS.
 services:
-  dcp-ingest:
-    image: ghcr.io/amstelson/dcp-ingest:latest
+  checkreel:
+    image: ghcr.io/amstelson/checkreel:latest
     # build: .
-    container_name: dcp-ingest
+    container_name: checkreel
     restart: unless-stopped
     ports:
       - "8580:8580"
@@ -32,4 +32,4 @@ services:
       # Where DCPs are copied to (a shared folder on the NAS)
       - /volume1/DCP:/dest
       # App settings, job history and reports
-      - /volume1/docker/dcp-ingest:/config
+      - /volume1/docker/checkreel:/config

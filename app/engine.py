@@ -1,12 +1,15 @@
-"""Copy + verify engine. One worker thread processes jobs in order.
+"""Copy / extract / verify engine. One worker thread processes jobs in order.
 
-Copy job:
-  1. copy every file to a temporary ".dcpingest-partial" name while hashing the
-     source (SHA-1), fsync it, drop it from the page cache, rename into place
-  2. read every copied file back from disk and hash it again
-  3. compare: source hash == NAS hash, and (for DCP assets) both == PKL hash
+copy:    copy files to the NAS while hashing the source, read every copy back
+         from disk and compare. Zips that were copied get a CRC test.
+extract: unpack a zip from the drive straight to the NAS (the zip's CRCs are
+         checked while reading), read every file back and compare.
+verify:  check files in place.
 
-Verify job: hash files in place and compare against the PKL.
+On top of "copy == source", every file is checked against any reference that
+exists for it: the SHA-1 in a DCP packing list (PKL), a checksum file that came
+with the delivery (.md5 / .sha1 / .sha256 / MD5SUMS / .mhl), and for zip files
+the zip's own CRC-32 values.
 """
 
 from __future__ import annotations
@@ -20,12 +23,16 @@ import shutil
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field, asdict
+import zipfile
+import zlib
+from dataclasses import asdict, dataclass, field
 
-from . import dcp
+from . import checksums, dcp
 
 CHUNK = 8 * 1024 * 1024
-PARTIAL = ".dcpingest-partial"
+PARTIAL = ".checkreel-partial"
+SKIP_DIRS = (".", "@eaDir", "#recycle", "#snapshot", "__MACOSX")
+SKIP_FILES = (".DS_Store", "Thumbs.db")
 
 
 class Cancelled(Exception):
@@ -46,27 +53,37 @@ def b64(digest: bytes) -> str:
 def human(n: float) -> str:
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if abs(n) < 1024 or unit == "TB":
-            return f"{n:.1f} {unit}" if unit != "B" else f"{int(n)} B"
+            return f"{int(n)} B" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024
     return f"{n:.1f} TB"
+
+
+def is_zip_name(name: str) -> bool:
+    return name.lower().endswith(".zip")
 
 
 @dataclass
 class FileResult:
     path: str
     size: int
-    source_sha1: str | None = None
-    dest_sha1: str | None = None
-    pkl_sha1: str | None = None
-    status: str = "pending"      # ok | error | pending | unchecked
+    source_sha1: str | None = None    # hash while copying / extracting
+    dest_sha1: str | None = None      # hash when read back from disk
+    pkl_sha1: str | None = None       # expected, from a DCP PKL
+    ref_algo: str | None = None       # expected, from a checksum file
+    ref_hash: str | None = None
+    ref_file: str | None = None
+    ref_actual: str | None = None
+    zip_status: str | None = None     # ok | bad | skipped
+    zip_note: str = ""
+    status: str = "pending"           # ok | error | unchecked | pending
     note: str = ""
 
 
 @dataclass
 class Job:
     id: str
-    kind: str                    # copy | verify
-    source: str                  # display path (relative to its root)
+    kind: str                    # copy | extract | verify
+    source: str
     source_abs: str
     dest: str = ""
     dest_abs: str = ""
@@ -88,9 +105,8 @@ class Job:
 
     def public(self, with_files: bool = False) -> dict:
         d = asdict(self)
-        d.pop("source_abs", None)
-        d.pop("dest_abs", None)
-        d.pop("cancel_requested", None)
+        for k in ("source_abs", "dest_abs", "cancel_requested"):
+            d.pop(k, None)
         if not with_files:
             d.pop("files", None)
             d["file_count"] = len(self.files)
@@ -116,9 +132,9 @@ class Engine:
         try:
             with open(self.history_path) as f:
                 for d in json.load(f):
-                    d["files"] = [FileResult(**x) for x in d.get("files", [])]
+                    d["files"] = [FileResult(**{k: v for k, v in x.items() if k in FileResult.__dataclass_fields__})
+                                  for x in d.get("files", [])]
                     d.setdefault("source_abs", "")
-                    d.setdefault("dest_abs", "")
                     job = Job(**{k: v for k, v in d.items() if k in Job.__dataclass_fields__})
                     self.jobs[job.id] = job
                     self.order.append(job.id)
@@ -126,8 +142,7 @@ class Engine:
             pass
 
     def _save_history(self):
-        done = [self.jobs[i] for i in self.order
-                if self.jobs[i].status not in ("queued", "running")][-200:]
+        done = [self.jobs[i] for i in self.order if self.jobs[i].status not in ("queued", "running")][-200:]
         data = []
         for j in done:
             d = asdict(j)
@@ -176,17 +191,13 @@ class Engine:
             job.status = "running"
             job.started = time.time()
             try:
-                if job.kind == "copy":
-                    self._run_copy(job)
-                else:
-                    self._run_verify(job)
+                {"copy": self._run_copy, "extract": self._run_extract, "verify": self._run_verify}[job.kind](job)
             except Cancelled:
                 job.status = "cancelled"
                 job.summary = "Cancelled by user"
             except Exception as e:  # noqa: BLE001 - report anything to the UI
                 job.status = "error"
                 job.summary = f"Error: {e}"
-                job.messages.append(f"Error: {e!r}")
             finally:
                 job.finished = time.time()
                 job.phase = ""
@@ -198,12 +209,12 @@ class Engine:
                 with self.lock:
                     self._save_history()
 
-    # ----------------------------------------------------------- helpers
+    # ------------------------------------------------------------ low level
     def _progress(self, job: Job, n: int):
         if job.cancel_requested:
             raise Cancelled()
         job.bytes_done += n
-        elapsed = time.time() - (job._phase_start or time.time())
+        elapsed = time.time() - job._phase_start
         if elapsed > 0.5:
             job.speed = (job.bytes_done - job._phase_start_bytes) / elapsed
 
@@ -211,56 +222,91 @@ class Engine:
         job.phase = phase
         job._phase_start = time.time()
         job._phase_start_bytes = job.bytes_done
+        job.speed = 0.0
 
-    def _hash_file(self, job: Job, path: str) -> bytes:
-        h = hashlib.sha1()
+    def _pump(self, job: Job, reader, writer, algos) -> dict[str, bytes]:
+        hs = {a: hashlib.new(a) for a in algos}
         buf = bytearray(CHUNK)
         mv = memoryview(buf)
-        with open(path, "rb", buffering=0) as f:
-            _drop_cache(f.fileno())   # force a real read from disk
-            while True:
-                n = f.readinto(buf)
-                if not n:
-                    break
-                h.update(mv[:n])
-                self._progress(job, n)
-            _drop_cache(f.fileno())
-        return h.digest()
+        while True:
+            n = reader.readinto(buf)
+            if not n:
+                break
+            chunk = mv[:n]
+            for h in hs.values():
+                h.update(chunk)
+            if writer is not None:
+                view = chunk
+                while view:
+                    w = writer.write(view)
+                    view = view[w:]
+            self._progress(job, n)
+        return {a: h.digest() for a, h in hs.items()}
 
-    def _copy_file(self, job: Job, src: str, dst: str) -> bytes:
+    def _hash_file(self, job: Job, path: str, algos) -> dict[str, bytes]:
+        with open(path, "rb", buffering=0) as f:
+            _drop_cache(f.fileno())   # force a real read from disk, not from RAM
+            d = self._pump(job, f, None, algos)
+            _drop_cache(f.fileno())
+        return d
+
+    def _write_via_tmp(self, job: Job, reader, dst: str, algos) -> dict[str, bytes]:
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         tmp = dst + PARTIAL
-        h = hashlib.sha1()
-        buf = bytearray(CHUNK)
-        mv = memoryview(buf)
         try:
-            with open(src, "rb", buffering=0) as fi, open(tmp, "wb", buffering=0) as fo:
-                while True:
-                    n = fi.readinto(buf)
-                    if not n:
-                        break
-                    h.update(mv[:n])
-                    view = mv[:n]
-                    while view:
-                        w = fo.write(view)
-                        view = view[w:]
-                    self._progress(job, n)
+            with open(tmp, "wb", buffering=0) as fo:
+                d = self._pump(job, reader, fo, algos)
                 os.fsync(fo.fileno())
                 _drop_cache(fo.fileno())
-                _drop_cache(fi.fileno())
             os.replace(tmp, dst)
+            return d
         except BaseException:
             try:
                 os.remove(tmp)
             except OSError:
                 pass
             raise
+
+    def _copy_file(self, job: Job, src: str, dst: str, algos) -> dict[str, bytes]:
+        with open(src, "rb", buffering=0) as fi:
+            d = self._write_via_tmp(job, fi, dst, algos)
+            _drop_cache(fi.fileno())
         try:
             st = os.stat(src)
             os.utime(dst, (st.st_atime, st.st_mtime))
         except OSError:
             pass
-        return h.digest()
+        return d
+
+    def _zip_test(self, job: Job, path: str) -> tuple[str, str]:
+        """Decompress every member and let zipfile check its CRC-32."""
+        try:
+            with open(path, "rb") as fh:
+                _drop_cache(fh.fileno())
+                with zipfile.ZipFile(fh) as z:
+                    infos = [i for i in z.infolist() if not i.is_dir()]
+                    if any(i.flag_bits & 0x1 for i in infos):
+                        return "skipped", "password-protected zip - CRC test skipped"
+                    for i in infos:
+                        with z.open(i) as m:
+                            while True:
+                                chunk = m.read(CHUNK)
+                                if not chunk:
+                                    break
+                                self._progress(job, len(chunk))
+                return "ok", f"zip test passed ({len(infos)} file(s) inside)"
+        except NotImplementedError as e:
+            return "skipped", f"zip uses a compression method this app cannot read ({e}) - CRC test skipped"
+        except (zipfile.BadZipFile, zlib.error, EOFError, OSError) as e:
+            return "bad", f"zip is damaged: {e}"
+
+    @staticmethod
+    def _zip_size(path: str) -> int:
+        try:
+            with zipfile.ZipFile(path) as z:
+                return sum(i.file_size for i in z.infolist() if not i.is_dir())
+        except (zipfile.BadZipFile, OSError, ValueError):
+            return 0
 
     @staticmethod
     def _list_files(root: str) -> list[str]:
@@ -268,91 +314,178 @@ class Engine:
             return [os.path.basename(root)]
         out = []
         for d, dirs, files in os.walk(root):
-            dirs[:] = sorted(x for x in dirs if not x.startswith((".", "@eaDir", "#recycle")))
+            dirs[:] = sorted(x for x in dirs if not x.startswith(SKIP_DIRS))
             for fn in sorted(files):
-                if fn.startswith(".") or fn.endswith(PARTIAL):
+                if fn.startswith((".", "._")) or fn in SKIP_FILES or fn.endswith(PARTIAL):
                     continue
                 full = os.path.join(d, fn)
                 if os.path.isfile(full) and not os.path.islink(full):
                     out.append(os.path.relpath(full, root))
         return out
 
-    def _expectations(self, job: Job, folder: str, stop_at: str):
-        """relpath (relative to folder) -> (pkl hash, size) and missing PKL assets."""
-        pkg = dcp.find_enclosing_package(folder if os.path.isdir(folder) else os.path.dirname(folder), stop_at)
-        if not pkg:
-            return {}, [], None
-        base = folder if os.path.isdir(folder) else os.path.dirname(folder)
-        exp, missing = {}, []
-        for rel_pkg, (h, size) in pkg.expected_hashes().items():
-            full = os.path.normpath(os.path.join(pkg.folder, rel_pkg))
-            if os.path.commonpath([full, base]) != base:
-                continue  # asset outside the folder we are handling
-            rel = os.path.relpath(full, base)
-            if os.path.isfile(folder) and rel != os.path.basename(folder):
-                continue
-            if os.path.exists(full):
-                exp[rel] = (h, size)
-            else:
-                missing.append(rel)
-        if os.path.abspath(pkg.folder) != os.path.abspath(base):
-            job.messages.append(
-                f"Hashes taken from the ASSETMAP/PKL in parent folder "
-                f"'{os.path.basename(pkg.folder) or '/'}' - that ASSETMAP is not part of this copy.")
-        return exp, missing, pkg
+    # -------------------------------------------------------- references
+    def _attach_refs(self, job: Job, base: str, files: list[FileResult], stop_at: str):
+        """Fill in PKL hashes, checksum-file hashes and zip flags for `files`.
+
+        `base` is the folder (or single file) the FileResult paths are relative to.
+        Returns the number of PKL assets that are missing.
+        """
+        is_file = os.path.isfile(base)
+        base_dir = os.path.dirname(base) if is_file else base
+
+        def absp(fr):
+            return base if is_file else os.path.normpath(os.path.join(base, fr.path))
+
+        by_abs = {absp(fr): fr for fr in files}
+
+        # DCP packing lists: the enclosing package (e.g. ASSETMAP at the drive
+        # root) plus any packages inside the folder.
+        pkgs = []
+        enc = dcp.find_enclosing_package(base_dir, stop_at)
+        if enc:
+            pkgs.append(enc)
+        if not is_file:
+            pkgs += [p for p in dcp.find_packages(base) if not enc or os.path.abspath(p.folder) != os.path.abspath(enc.folder)]
+        missing = 0
+        for pkg in pkgs:
+            job.messages.extend(w for w in pkg.warnings if "PKL" in w or "parsed" in w)
+            for rel, (h, _size) in pkg.expected_hashes().items():
+                full = os.path.normpath(os.path.join(pkg.folder, rel))
+                inside = full == base if is_file else os.path.commonpath([full, base]) == base
+                if not inside:
+                    continue
+                if full in by_abs:
+                    by_abs[full].pkl_sha1 = h
+                elif not os.path.exists(full):
+                    missing += 1
+                    files.append(FileResult(path=os.path.relpath(full, base_dir if is_file else base), size=0,
+                                            status="error", note="Listed in the DCP packing list (PKL) but missing"))
+        if enc and os.path.abspath(enc.folder) != os.path.abspath(base_dir) and any(f.pkl_sha1 for f in files):
+            job.messages.append(f"DCP hashes taken from the ASSETMAP/PKL in parent folder "
+                                f"'{os.path.basename(enc.folder) or '/'}' - that ASSETMAP is not part of this job.")
+        if pkgs:
+            titles = [t for p in pkgs for t in p.titles]
+            job.package = {"titles": titles, "standard": pkgs[0].standard, "packages": len(pkgs)}
+
+        # Checksum files (.md5, .sha1, .sha256, MD5SUMS, .mhl ...)
+        refs = checksums.collect(base_dir, recursive=not is_file)
+        used = set()
+        for full, (algo, h, sc) in refs.items():
+            fr = by_abs.get(full)
+            if fr:
+                fr.ref_algo, fr.ref_hash, fr.ref_file = algo, h, sc
+                used.add(sc)
+        if used:
+            job.messages.append(f"Checksum file(s) used: {', '.join(sorted(used))}")
+        return missing
 
     # ------------------------------------------------------------- copy job
     def _run_copy(self, job: Job):
         src, dst = job.source_abs, job.dest_abs
-        src_is_file = os.path.isfile(src)
         if not os.path.exists(src):
             raise RuntimeError("Source no longer exists (drive unplugged?)")
-
+        is_file = os.path.isfile(src)
         rels = self._list_files(src)
         if not rels:
             raise RuntimeError("Source folder is empty")
-        sizes = {r: os.path.getsize(os.path.join(src, r) if not src_is_file else src) for r in rels}
-        total = sum(sizes.values())
 
-        if os.path.exists(dst) and not job.overwrite:
-            raise RuntimeError(f"Destination '{job.dest}' already exists. Tick 'overwrite' to replace it.")
-        parent = os.path.dirname(dst)
-        os.makedirs(parent, exist_ok=True)
-        free = shutil.disk_usage(parent).free
-        if free < total + 512 * 1024 * 1024:
-            raise RuntimeError(f"Not enough space: need {human(total)}, {human(free)} free")
+        def s_abs(r): return src if is_file else os.path.join(src, r)
+        def d_abs(r): return dst if is_file else os.path.join(dst, r)
 
-        exp, missing, pkg = self._expectations(job, src, job._source_root)
-        job.package = pkg.to_dict() if pkg else None
-        if pkg:
-            job.messages.extend(pkg.warnings)
-        job.bytes_total = total * 2
-        job.files = [FileResult(path=r, size=sizes[r],
-                                pkl_sha1=exp.get(r, (None,))[0]) for r in rels]
-        for m in missing:
-            job.files.append(FileResult(path=m, size=0, status="error",
-                                        note="Listed in the PKL but missing on the source"))
+        files = [FileResult(path=r, size=os.path.getsize(s_abs(r))) for r in rels]
+        total = sum(f.size for f in files)
+        self._check_dest(job, dst, total)
+        self._attach_refs(job, src, files, job._source_root)
+        zips = [f for f in files if is_zip_name(f.path) and f.status != "error"]
+        zip_total = sum(self._zip_size(s_abs(f.path)) for f in zips)
+        job.files = files
+        job.bytes_total = 2 * total + zip_total
 
-        # Phase 1: copy
         self._start_phase(job, "copying")
-        for fr in job.files:
+        for fr in files:
             if fr.status == "error":
                 continue
             job.current_file = fr.path
-            s = src if src_is_file else os.path.join(src, fr.path)
-            d = dst if src_is_file else os.path.join(dst, fr.path)
-            fr.source_sha1 = b64(self._copy_file(job, s, d))
+            algos = {"sha1"} | ({fr.ref_algo} if fr.ref_algo else set())
+            d = self._copy_file(job, s_abs(fr.path), d_abs(fr.path), algos)
+            fr.source_sha1 = b64(d["sha1"])
+            if fr.ref_algo:
+                fr.ref_actual = d[fr.ref_algo].hex()
 
-        # Phase 2: read back from the NAS disk and verify
+        self._start_phase(job, "verifying")
+        for fr in files:
+            if fr.status == "error":
+                continue
+            job.current_file = fr.path
+            fr.dest_sha1 = b64(self._hash_file(job, d_abs(fr.path), {"sha1"})["sha1"])
+
+        if zips:
+            self._start_phase(job, "testing zip")
+            for fr in zips:
+                job.current_file = fr.path
+                fr.zip_status, fr.zip_note = self._zip_test(job, d_abs(fr.path))
+
+        for fr in files:
+            self._judge(fr, copy=True)
+        self._finish(job)
+
+    # ---------------------------------------------------------- extract job
+    def _run_extract(self, job: Job):
+        src, dst = job.source_abs, job.dest_abs
+        if not os.path.isfile(src):
+            raise RuntimeError("Zip file no longer exists (drive unplugged?)")
+        with open(src, "rb") as fh, zipfile.ZipFile(fh) as z:
+            members, top, unsafe = dcp.zip_layout(z)
+            if not members:
+                raise RuntimeError("The zip is empty")
+            if any(i.flag_bits & 0x1 for i, _ in members):
+                raise RuntimeError("The zip is password-protected - extract it on a computer instead")
+            if unsafe:
+                job.messages.append(f"{unsafe} entr(y/ies) with unsafe paths (../ or absolute) were skipped")
+            if top:
+                job.messages.append(f"Zip contains a single folder '{top}' - its contents were extracted directly into the destination")
+            plan = []
+            for info, parts in members:
+                rel = "/".join(parts[1:] if top else parts)
+                plan.append((info, rel))
+            total = sum(i.file_size for i, _ in plan)
+            self._check_dest(job, dst, total)
+            job.files = [FileResult(path=rel, size=info.file_size) for info, rel in plan]
+            job.bytes_total = 2 * total
+
+            self._start_phase(job, "extracting")
+            for (info, rel), fr in zip(plan, job.files):
+                job.current_file = rel
+                try:
+                    with z.open(info) as m:
+                        d = self._write_via_tmp(job, m, os.path.join(dst, rel), {"sha1"})
+                    fr.source_sha1 = b64(d["sha1"])
+                    try:
+                        mtime = time.mktime(info.date_time + (0, 0, -1))
+                        os.utime(os.path.join(dst, rel), (mtime, mtime))
+                    except (OverflowError, ValueError, OSError):
+                        pass
+                except NotImplementedError as e:
+                    fr.status, fr.note = "error", f"Compression method not supported ({e}) - extract on a computer"
+                except (zipfile.BadZipFile, zlib.error, EOFError) as e:
+                    fr.status, fr.note = "error", f"Damaged inside the zip (CRC/read error: {e}) - the zip on the drive is bad"
+            _drop_cache(fh.fileno())
+
+        # PKLs and checksum files that were inside the zip
+        self._attach_refs(job, dst, job.files, dst)
+
         self._start_phase(job, "verifying")
         for fr in job.files:
             if fr.status == "error":
                 continue
             job.current_file = fr.path
-            d = dst if src_is_file else os.path.join(dst, fr.path)
-            fr.dest_sha1 = b64(self._hash_file(job, d))
-            self._judge(fr, copy=True)
-
+            algos = {"sha1"} | ({fr.ref_algo} if fr.ref_algo else set())
+            d = self._hash_file(job, os.path.join(dst, fr.path), algos)
+            fr.dest_sha1 = b64(d["sha1"])
+            if fr.ref_algo:
+                fr.ref_actual = d[fr.ref_algo].hex()
+        for fr in job.files:
+            self._judge(fr, copy=True, extracted=True)
         self._finish(job)
 
     # ----------------------------------------------------------- verify job
@@ -360,115 +493,159 @@ class Engine:
         target = job.source_abs
         if not os.path.exists(target):
             raise RuntimeError("Path no longer exists")
-        rels = self._list_files(target)
         is_file = os.path.isfile(target)
-        exp, missing, pkg = self._expectations(job, target, job._source_root)
-        job.package = pkg.to_dict() if pkg else None
-        if not pkg:
-            raise RuntimeError("No DCP (ASSETMAP) found here or in a parent folder - nothing to verify against")
-        job.messages.extend(pkg.warnings)
-        job.files = []
-        for r in rels:
-            if r in exp:
-                job.files.append(FileResult(path=r, size=os.path.getsize(target if is_file else os.path.join(target, r)),
-                                            pkl_sha1=exp[r][0]))
-        for m in missing:
-            job.files.append(FileResult(path=m, size=0, status="error", note="Listed in the PKL but missing"))
-        if not exp:
-            raise RuntimeError("The PKL contains no hashes for files in this folder")
-        job.bytes_total = sum(f.size for f in job.files)
+        rels = self._list_files(target)
+        files = [FileResult(path=r, size=os.path.getsize(target if is_file else os.path.join(target, r))) for r in rels]
+        self._attach_refs(job, target, files, job._source_root)
+        for f in files:
+            if f.status != "error" and is_zip_name(f.path):
+                f.zip_status = "pending"
+        checkable = [f for f in files if f.status != "error" and (f.pkl_sha1 or f.ref_hash or f.zip_status)]
+        if not checkable and not any(f.status == "error" for f in files):
+            raise RuntimeError("Nothing to verify here: no DCP packing list, no checksum file "
+                               "(.md5 / .sha1 / .sha256 / .mhl) and no zip files. "
+                               "Use 'Copy + verify' - it checks the copy against the drive.")
+        job.files = files
+        p = (lambda r: target) if is_file else (lambda r: os.path.join(target, r))
+        job.bytes_total = sum(f.size for f in checkable if f.pkl_sha1 or f.ref_hash) + \
+            sum(self._zip_size(p(f.path)) for f in checkable if f.zip_status)
+
         self._start_phase(job, "verifying")
-        for fr in job.files:
-            if fr.status == "error":
-                continue
+        for fr in checkable:
             job.current_file = fr.path
-            p = target if is_file else os.path.join(target, fr.path)
-            fr.dest_sha1 = b64(self._hash_file(job, p))
-            self._judge(fr, copy=False)
-        unchecked = len(rels) - len(exp)
-        if unchecked:
-            job.messages.append(f"{unchecked} file(s) are not in a PKL (ASSETMAP, PKL itself, VOLINDEX...) and were not checked")
+            algos = ({"sha1"} if fr.pkl_sha1 else set()) | ({fr.ref_algo} if fr.ref_algo else set())
+            if algos:
+                d = self._hash_file(job, p(fr.path), algos)
+                if "sha1" in d:
+                    fr.dest_sha1 = b64(d["sha1"])
+                if fr.ref_algo:
+                    fr.ref_actual = d[fr.ref_algo].hex()
+            if fr.zip_status:
+                fr.zip_status, fr.zip_note = self._zip_test(job, p(fr.path))
+        for fr in files:
+            if fr in checkable or fr.status == "error":
+                self._judge(fr, copy=False)
+            else:
+                fr.status, fr.note = "unchecked", "no reference hash for this file"
         self._finish(job)
 
-    # --------------------------------------------------------------- verdict
+    # --------------------------------------------------------------- shared
+    def _check_dest(self, job: Job, dst: str, total: int):
+        if os.path.exists(dst) and not job.overwrite:
+            raise RuntimeError(f"Destination '{job.dest}' already exists. Tick 'overwrite' to replace it.")
+        parent = os.path.dirname(dst)
+        os.makedirs(parent, exist_ok=True)
+        free = shutil.disk_usage(parent).free
+        if free < total + 512 * 1024 * 1024:
+            raise RuntimeError(f"Not enough space on the NAS: need {human(total)}, {human(free)} free")
+
     @staticmethod
-    def _judge(fr: FileResult, copy: bool):
-        notes = []
-        ok = True
-        if copy and fr.source_sha1 != fr.dest_sha1:
-            ok = False
-            notes.append("NAS copy differs from the source - copy is corrupt")
+    def _judge(fr: FileResult, copy: bool, extracted: bool = False):
+        if fr.status == "error" and fr.dest_sha1 is None and fr.source_sha1 is None and not fr.zip_status:
+            return  # already failed earlier (missing file, damaged zip entry)
+        bad, good = [], []
+        if copy and fr.source_sha1 and fr.dest_sha1 and fr.source_sha1 != fr.dest_sha1:
+            bad.append("NAS copy differs from what was read from the drive - copy again")
         if fr.pkl_sha1:
-            check = fr.dest_sha1
-            if check != fr.pkl_sha1:
-                ok = False
-                if copy and fr.source_sha1 != fr.pkl_sha1:
-                    notes.append("Source file does not match the PKL hash - the DCP on the drive is damaged")
-                else:
-                    notes.append("Does not match the PKL hash")
-        fr.status = "ok" if ok else "error"
-        if ok:
-            notes.append("matches PKL hash" if fr.pkl_sha1 else ("copy identical to source" if copy else ""))
-        fr.note = "; ".join(n for n in notes if n)
+            actual = fr.dest_sha1 or fr.source_sha1
+            if actual == fr.pkl_sha1:
+                good.append("matches DCP PKL hash")
+            elif copy and fr.source_sha1 != fr.pkl_sha1:
+                bad.append("Does not match the DCP PKL hash - the DCP on the drive is damaged"
+                           + (" (zip was made from a bad DCP)" if extracted else ""))
+            else:
+                bad.append("Does not match the DCP PKL hash")
+        if fr.ref_hash:
+            name = f"{fr.ref_algo.upper()} in {fr.ref_file}"
+            if fr.ref_actual == fr.ref_hash:
+                good.append(f"matches {name}")
+            elif copy:
+                bad.append(f"Does not match {name} - the file on the drive is damaged (or the checksum file is wrong)")
+            else:
+                bad.append(f"Does not match {name}")
+        if fr.zip_status == "bad":
+            bad.append(fr.zip_note)
+        elif fr.zip_status in ("ok", "skipped"):
+            good.append(fr.zip_note)
+        if copy and not bad and not good:
+            good.append("extracted and read back OK" if extracted else "copy identical to source")
+        fr.status = "error" if bad else "ok"
+        fr.note = "; ".join(bad or good)
 
     def _finish(self, job: Job):
-        errors = [f for f in job.files if f.status == "error"]
-        pkl_checked = sum(1 for f in job.files if f.pkl_sha1 and f.status == "ok")
+        files = job.files
+        errors = [f for f in files if f.status == "error"]
+        n_pkl = sum(1 for f in files if f.status == "ok" and f.pkl_sha1)
+        n_ref = sum(1 for f in files if f.status == "ok" and f.ref_hash)
+        n_zip = sum(1 for f in files if f.status == "ok" and f.zip_status == "ok")
+        unchecked = sum(1 for f in files if f.status == "unchecked")
+        extras = []
+        if n_pkl:
+            extras.append(f"{n_pkl} vs DCP PKL")
+        if n_ref:
+            extras.append(f"{n_ref} vs checksum files")
+        if n_zip:
+            extras.append(f"{n_zip} zip test{'s' if n_zip > 1 else ''}")
+        extra = f" ({', '.join(extras)})" if extras else ""
         dur = time.time() - (job.started or time.time())
         if errors:
             job.status = "failed"
-            job.summary = f"FAILED - {len(errors)} of {len(job.files)} file(s) have problems"
+            job.summary = f"FAILED - {len(errors)} of {len(files)} file(s) have problems"
         else:
             job.status = "passed"
+            size = human(sum(f.size for f in files))
             if job.kind == "copy":
-                job.summary = (f"PASSED - {len(job.files)} file(s), {human(job.bytes_total / 2)} copied and verified"
-                               + (f"; {pkl_checked} checked against the PKL" if pkl_checked else "; no PKL hashes, verified against source"))
+                job.summary = f"PASSED - {len(files)} file(s), {size} copied and verified{extra}"
+            elif job.kind == "extract":
+                job.summary = f"PASSED - {len(files)} file(s), {size} extracted and verified{extra}"
             else:
-                job.summary = f"PASSED - {pkl_checked} asset(s) match the PKL"
+                job.summary = f"PASSED - {len(files) - unchecked} file(s) verified{extra}"
+                if unchecked:
+                    job.summary += f"; {unchecked} without a reference hash not checked"
         job.summary += f" in {int(dur // 60)} min {int(dur % 60)} s"
 
     def _write_report(self, job: Job):
+        kind = {"copy": "Copy + verify", "extract": "Extract zip + verify", "verify": "Verify only"}[job.kind]
         lines = [
-            "DCP Ingest report",
-            "=" * 60,
-            f"Job:        {job.id}",
-            f"Type:       {'Copy + verify' if job.kind == 'copy' else 'Verify only'}",
-            f"Source:     {job.source}",
+            "Checkreel report", "=" * 60,
+            f"Job:         {job.id}",
+            f"Type:        {kind}",
+            f"Source:      {job.source}",
         ]
-        if job.kind == "copy":
+        if job.dest:
             lines.append(f"Destination: {job.dest}")
         if job.package and job.package.get("titles"):
-            lines.append(f"Titles:     {', '.join(job.package['titles'])}")
-            lines.append(f"Standard:   {job.package.get('standard')}")
+            lines.append(f"DCP titles:  {', '.join(job.package['titles'])}")
         lines += [
-            f"Started:    {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(job.started or job.created))}",
-            f"Finished:   {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(job.finished or time.time()))}",
-            f"Result:     {job.status.upper()}",
-            f"            {job.summary}",
-            "",
+            f"Started:     {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(job.started or job.created))}",
+            f"Finished:    {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(job.finished or time.time()))}",
+            f"Result:      {job.status.upper()}",
+            f"             {job.summary}", "",
         ]
         if job.messages:
             lines.append("Notes:")
             lines += [f"  - {m}" for m in job.messages]
             lines.append("")
-        lines.append("Files (SHA-1, base64):")
+        lines.append("Files (SHA-1 in base64, checksum-file hashes in hex):")
         for f in job.files:
-            lines.append(f"[{f.status.upper():5}] {f.path}  ({human(f.size)})")
+            lines.append(f"[{f.status.upper():9}] {f.path}  ({human(f.size)})")
             if f.pkl_sha1:
-                lines.append(f"         PKL:    {f.pkl_sha1}")
+                lines.append(f"            PKL SHA-1:   {f.pkl_sha1}")
+            if f.ref_hash:
+                lines.append(f"            {f.ref_algo.upper():6} ref:  {f.ref_hash}  ({f.ref_file})")
+                lines.append(f"            {f.ref_algo.upper():6} got:  {f.ref_actual}")
             if f.source_sha1:
-                lines.append(f"         source: {f.source_sha1}")
+                lines.append(f"            {'from zip' if job.kind == 'extract' else 'source'}:     {f.source_sha1}")
             if f.dest_sha1:
-                lines.append(f"         {'NAS:   ' if job.kind == 'copy' else 'disk:  '} {f.dest_sha1}")
+                lines.append(f"            {'on disk' if job.kind == 'verify' else 'NAS'}:        {f.dest_sha1}")
             if f.note:
-                lines.append(f"         {f.note}")
+                lines.append(f"            {f.note}")
         text = "\n".join(lines) + "\n"
         with open(self.report_path(job.id), "w") as fh:
             fh.write(text)
-        # Also put a copy next to (not inside) the copied folder on the NAS.
-        if job.kind == "copy" and job.dest_abs and job.status in ("passed", "failed"):
+        if job.kind in ("copy", "extract") and job.dest_abs and job.status in ("passed", "failed"):
             try:
-                with open(job.dest_abs.rstrip("/") + ".ingest-report.txt", "w") as fh:
+                with open(job.dest_abs.rstrip("/") + ".checkreel-report.txt", "w") as fh:
                     fh.write(text)
             except OSError:
                 pass
@@ -479,6 +656,6 @@ def new_job(kind: str, source: str, source_abs: str, source_root: str,
     j = Job(id=time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6], kind=kind,
             source=source, source_abs=source_abs, dest=dest, dest_abs=dest_abs, overwrite=overwrite)
     j._source_root = source_root
-    j._phase_start = None
+    j._phase_start = time.time()
     j._phase_start_bytes = 0
     return j

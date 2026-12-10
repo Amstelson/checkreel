@@ -193,3 +193,85 @@ def quick_titles(folder: str) -> list[str]:
     """Cheap title lookup for directory listings."""
     pkg = parse_package(folder)
     return pkg.titles if pkg else []
+
+
+# ---------------------------------------------------------------- ZIP files
+import zipfile  # noqa: E402
+
+JUNK_PARTS = ("__MACOSX",)
+
+
+def zip_member_parts(name: str) -> list[str] | None:
+    """Safe path parts for a zip member, or None for junk / unsafe entries."""
+    name = name.replace("\\", "/")
+    parts = [p for p in name.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts) or name.startswith("/") or ":" in parts[0]:
+        return None
+    if parts[0] in JUNK_PARTS or parts[-1].startswith("._") or parts[-1] == ".DS_Store" or parts[-1] == "Thumbs.db":
+        return None
+    return parts
+
+
+def zip_layout(z: zipfile.ZipFile):
+    """-> (members [(ZipInfo, parts)], common top folder or None, skipped unsafe count)."""
+    members, unsafe = [], 0
+    for info in z.infolist():
+        if info.is_dir():
+            continue
+        parts = zip_member_parts(info.filename)
+        if parts is None:
+            n = info.filename.replace("\\", "/")
+            if ".." in n.split("/") or n.startswith("/"):
+                unsafe += 1
+            continue
+        members.append((info, parts))
+    tops = {p[0] for _, p in members}
+    top = None
+    if len(tops) == 1 and all(len(p) > 1 for _, p in members):
+        top = next(iter(tops))
+    return members, top, unsafe
+
+
+def zip_info(path: str) -> dict | None:
+    """Cheap look inside a zip (reads only the central directory and small XML files)."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            members, top, unsafe = zip_layout(z)
+            names = {"/".join(p).lower(): (i, p) for i, p in members}
+            has_am = any(p[-1] in ASSETMAP_NAMES for _, p in members)
+            titles: list[str] = []
+            if has_am:
+                xmls = [i for i, p in members if p[-1].lower().endswith(".xml") and i.file_size < 2 * 1024 * 1024][:60]
+                for i in xmls:
+                    if i.flag_bits & 0x1:
+                        break
+                    try:
+                        root = ET.fromstring(z.read(i))
+                    except (ET.ParseError, zipfile.BadZipFile, RuntimeError, OSError):
+                        continue
+                    if _local(root.tag) == "CompositionPlaylist":
+                        t = _text(root, "ContentTitleText")
+                        if t:
+                            titles.append(t)
+            return {
+                "files": len(members),
+                "size": sum(i.file_size for i, _ in members),
+                "top_folder": top,
+                "dcp": has_am,
+                "titles": titles,
+                "encrypted": any(i.flag_bits & 0x1 for i, _ in members),
+                "unsafe": unsafe,
+            }
+    except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):
+        return None
+
+
+def find_packages(folder: str) -> list[Package]:
+    out = []
+    for d, dirs, _files in os.walk(folder):
+        dirs[:] = [x for x in dirs if not x.startswith((".", "@eaDir"))]
+        if is_package(d):
+            p = parse_package(d)
+            if p:
+                out.append(p)
+    return out

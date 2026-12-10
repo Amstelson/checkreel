@@ -1,4 +1,4 @@
-"""Web API + static UI for DCP Ingest."""
+"""Web API + static UI for Checkreel."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
-from . import dcp
+from . import checksums, dcp
 from .engine import Engine, new_job
 
 SOURCE_DIR = os.path.abspath(os.environ.get("SOURCE_DIR", "/sources"))
@@ -26,7 +26,7 @@ ROOTS = {"source": SOURCE_DIR, "dest": DEST_DIR}
 
 os.makedirs(CONFIG_DIR, exist_ok=True)
 engine = Engine(CONFIG_DIR)
-app = FastAPI(title="DCP Ingest", docs_url=None, redoc_url=None)
+app = FastAPI(title="Checkreel", docs_url=None, redoc_url=None)
 
 
 @app.middleware("http")
@@ -41,7 +41,7 @@ async def basic_auth(request: Request, call_next):
             except Exception:  # noqa: BLE001
                 ok = False
         if not ok:
-            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="DCP Ingest"'})
+            return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="Checkreel"'})
     return await call_next(request)
 
 
@@ -74,6 +74,27 @@ def dir_size(path: str, limit_files: int = 20000) -> int:
             if n > limit_files:
                 return total
     return total
+
+
+VIDEO_EXT = {".mov", ".mp4", ".m4v", ".mxf", ".mkv", ".avi", ".mpg", ".mpeg", ".ts", ".m2ts", ".prores", ".webm", ".wmv"}
+AUDIO_EXT = {".wav", ".aif", ".aiff", ".flac", ".mp3", ".m4a"}
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".dpx", ".exr", ".psd", ".pdf"}
+
+
+def file_kind(name: str) -> str:
+    low = name.lower()
+    ext = os.path.splitext(low)[1]
+    if ext == ".zip":
+        return "zip"
+    if checksums.is_sidecar(name):
+        return "checksum"
+    if ext in VIDEO_EXT:
+        return "video"
+    if ext in AUDIO_EXT:
+        return "audio"
+    if ext in IMAGE_EXT:
+        return "image"
+    return "file"
 
 
 SAFE_NAME = re.compile(r"[^\w .,()+\-\[\]&']", re.UNICODE)
@@ -116,7 +137,7 @@ def browse(root: str, path: str = ""):
     except OSError as e:
         raise HTTPException(500, f"Cannot read folder: {e}")
     for n in names:
-        if n.startswith(".") or n in ("@eaDir", "#recycle", "#snapshot") or n.endswith(".dcpingest-partial"):
+        if n.startswith(".") or n in ("@eaDir", "#recycle", "#snapshot") or n.endswith(".checkreel-partial"):
             continue
         p = os.path.join(full, n)
         try:
@@ -126,7 +147,10 @@ def browse(root: str, path: str = ""):
                                 "titles": pkg.titles if pkg else [],
                                 "standard": pkg.standard if pkg else None})
             elif os.path.isfile(p):
-                entries.append({"name": n, "type": "file", "size": os.path.getsize(p)})
+                e = {"name": n, "type": "file", "size": os.path.getsize(p), "kind": file_kind(n)}
+                if e["kind"] == "zip":
+                    e["zip"] = dcp.zip_info(p)
+                entries.append(e)
         except OSError:
             continue
     here = dcp.parse_package(full) if dcp.is_package(full) else None
@@ -149,7 +173,7 @@ def size(root: str, path: str):
 
 
 class JobRequest(BaseModel):
-    kind: str                 # copy | verify
+    kind: str                 # copy | extract | verify
     root: str = "source"
     path: str
     dest_folder: str = ""     # folder inside DEST_DIR
@@ -165,11 +189,16 @@ def create_job(req: JobRequest):
     if req.kind == "verify":
         job = new_job("verify", f"{req.root}:/{rel_of(req.root, src_full)}", src_full, ROOTS[req.root])
         return engine.submit(job).public()
-    if req.kind != "copy" or req.root != "source":
+    if req.kind not in ("copy", "extract") or req.root != "source":
         raise HTTPException(400, "Copy jobs must start from the source drives")
+    if req.kind == "extract" and not (os.path.isfile(src_full) and src_full.lower().endswith(".zip")):
+        raise HTTPException(400, "Extract works on .zip files only")
     if src_full == os.path.realpath(SOURCE_DIR):
         raise HTTPException(400, "Pick a drive or folder, not the top level")
-    name = clean_name(req.dest_name or os.path.basename(src_full))
+    default = os.path.basename(src_full)
+    if req.kind == "extract":
+        default = os.path.splitext(default)[0]
+    name = clean_name(req.dest_name or default)
     dest_parent = resolve("dest", req.dest_folder)
     dest_full = os.path.join(dest_parent, name)
     if os.path.commonpath([dest_full, os.path.realpath(DEST_DIR)]) != os.path.realpath(DEST_DIR):
@@ -177,7 +206,7 @@ def create_job(req: JobRequest):
     for j in engine.list():
         if j["status"] in ("queued", "running") and j.get("dest") == f"/{rel_of('dest', dest_full)}":
             raise HTTPException(409, "Another job is already writing to that destination")
-    job = new_job("copy", f"/{rel_of('source', src_full)}", src_full, SOURCE_DIR,
+    job = new_job(req.kind, f"/{rel_of('source', src_full)}", src_full, SOURCE_DIR,
                   dest=f"/{rel_of('dest', dest_full)}", dest_abs=dest_full, overwrite=req.overwrite)
     return engine.submit(job).public()
 
@@ -209,7 +238,7 @@ def report(job_id: str):
         raise HTTPException(404, "No report yet")
     with open(p) as f:
         return PlainTextResponse(f.read(), headers={
-            "Content-Disposition": f'inline; filename="ingest-report-{job_id}.txt"'})
+            "Content-Disposition": f'inline; filename="checkreel-report-{job_id}.txt"'})
 
 
 @app.exception_handler(HTTPException)
