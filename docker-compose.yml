@@ -1,0 +1,35 @@
+# DCP Ingest - Synology Container Manager project
+# Edit the paths on the LEFT side of each volume to match your NAS.
+services:
+  dcp-ingest:
+    image: ghcr.io/amstelson/dcp-ingest:latest
+    # build: .
+    container_name: dcp-ingest
+    restart: unless-stopped
+    ports:
+      - "8580:8580"
+    environment:
+      TZ: Europe/Bratislava
+      APP_USER: kino
+      APP_PASSWORD: change-me          # leave empty to disable the login
+    volumes:
+      # USB drives, read-only so the app can never modify a delivery drive.
+      # rslave lets a drive that is plugged in AFTER the container started show up.
+      - type: bind
+        source: /volumeUSB1
+        target: /sources/USB1
+        read_only: true
+        bind:
+          propagation: rslave
+          create_host_path: true
+      - type: bind
+        source: /volumeUSB2
+        target: /sources/USB2
+        read_only: true
+        bind:
+          propagation: rslave
+          create_host_path: true
+      # Where DCPs are copied to (a shared folder on the NAS)
+      - /volume1/DCP:/dest
+      # App settings, job history and reports
+      - /volume1/docker/dcp-ingest:/config

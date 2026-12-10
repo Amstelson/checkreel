@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DCP Ingest</title>
+<style>
+  :root {
+    --bg: #111317; --panel: #1a1d23; --panel2: #22262e; --line: #2e333d;
+    --text: #e6e8ec; --muted: #9098a6; --accent: #e8b44a; --ok: #4cc38a; --bad: #ef5d5d; --info: #5aa9e6;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 22px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .3px; }
+  header h1 span { color: var(--accent); }
+  header .space { margin-left: auto; color: var(--muted); font-size: 13px; }
+  main { display: grid; grid-template-columns: minmax(380px, 1fr) minmax(420px, 1.15fr); gap: 18px; padding: 18px 22px; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+  .tabs { display: flex; gap: 4px; }
+  .tab { background: none; border: 1px solid transparent; color: var(--muted); padding: 4px 10px; border-radius: 6px; cursor: pointer; font: inherit; text-transform: none; letter-spacing: 0; font-size: 13px; }
+  .tab.active { color: var(--text); background: var(--panel2); border-color: var(--line); }
+  .crumbs { padding: 10px 16px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .crumbs a { color: var(--info); cursor: pointer; text-decoration: none; }
+  .crumbs .tools { margin-left: auto; display: flex; gap: 6px; }
+  .list { max-height: 52vh; overflow: auto; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 9px 16px; border-bottom: 1px solid #23272f; cursor: pointer; }
+  .row:hover { background: var(--panel2); }
+  .row.sel { background: #2a2416; outline: 1px solid #5a4a22; }
+  .row .ico { width: 20px; text-align: center; opacity: .85; }
+  .row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { font-size: 11px; padding: 1px 7px; border-radius: 10px; border: 1px solid; white-space: nowrap; }
+  .b-dcp { color: var(--accent); border-color: #6b5422; }
+  .b-ok { color: var(--ok); border-color: #2b6b4e; }
+  .b-bad { color: var(--bad); border-color: #7a2f2f; }
+  .b-run { color: var(--info); border-color: #2c5677; }
+  .b-mut { color: var(--muted); border-color: var(--line); }
+  .empty { padding: 26px 16px; color: var(--muted); text-align: center; }
+  .action { padding: 14px 16px; border-top: 1px solid var(--line); background: #171a1f; }
+  .action .title { font-weight: 600; margin-bottom: 2px; word-break: break-all; }
+  .action .meta { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
+  .field { display: grid; grid-template-columns: 110px 1fr; gap: 8px; align-items: center; margin-bottom: 8px; font-size: 13px; }
+  .field label { color: var(--muted); }
+  input[type=text] { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; font: inherit; width: 100%; }
+  .btn { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 7px 13px; font: inherit; cursor: pointer; white-space: nowrap; }
+  .btn:hover { border-color: #49505d; }
+  .btn.primary { background: var(--accent); color: #1b1505; border-color: var(--accent); font-weight: 600; }
+  .btn.small { padding: 3px 9px; font-size: 12px; }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .buttons { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
+  .chk { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
+  .job { padding: 13px 16px; border-bottom: 1px solid var(--line); }
+  .job .top { display: flex; gap: 10px; align-items: center; }
+  .job .jt { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .job .path { color: var(--muted); font-size: 12px; margin-top: 2px; word-break: break-all; }
+  .bar { height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; margin: 9px 0 5px; border: 1px solid var(--line); }
+  .bar > div { height: 100%; background: var(--info); transition: width .5s; }
+  .bar.verifying > div { background: var(--accent); }
+  .job .stats { font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
+  .job .summary { margin-top: 6px; font-size: 13px; }
+  .summary.ok { color: var(--ok); } .summary.bad { color: var(--bad); }
+  .job .jb { display: flex; gap: 6px; margin-top: 8px; }
+  .files { margin-top: 10px; font-size: 12px; border: 1px solid var(--line); border-radius: 6px; max-height: 320px; overflow: auto; }
+  .files table { width: 100%; border-collapse: collapse; }
+  .files td, .files th { padding: 5px 8px; border-bottom: 1px solid #262a32; text-align: left; vertical-align: top; }
+  .files th { color: var(--muted); font-weight: 500; position: sticky; top: 0; background: var(--panel); }
+  .files td.n { word-break: break-all; }
+  .msgs { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .err { color: var(--bad); font-size: 13px; margin-top: 8px; }
+  .hint { color: var(--muted); font-size: 12px; padding: 10px 16px; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>&#9673;</span> DCP Ingest</h1>
+  <div class="space" id="space"></div>
+</header>
+
+<main>
+  <section class="card">
+    <h2>
+      <div class="tabs">
+        <button class="tab active" data-root="source">USB drives</button>
+        <button class="tab" data-root="dest">NAS</button>
+      </div>
+    </h2>
+    <div class="crumbs" id="crumbs"></div>
+    <div class="list" id="list"></div>
+    <div class="action" id="action" hidden></div>
+  </section>
+
+  <section class="card">
+    <h2>Jobs</h2>
+    <div id="jobs"><div class="empty">No jobs yet. Pick a DCP on the left.</div></div>
+  </section>
+</main>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const human = n => { if (n == null) return "?"; const u = ["B","KB","MB","GB","TB"]; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + " " + u[i]; };
+const dur = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = s%60; return h ? `${h}h ${m}m` : m ? `${m}m ${x}s` : `${x}s`; };
+const store = { get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  const ct = r.headers.get("content-type") || "";
+  const data = ct.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) throw new Error((data && data.error) || r.statusText);
+  return data;
+}
+
+const state = { root: "source", path: { source: "", dest: "" }, listing: null, sel: null,
+                destFolder: store.get("destFolder", ""), open: new Set() };
+
+// ------------------------------------------------------------------ browser
+async function load() {
+  const root = state.root, path = state.path[root];
+  $("#list").innerHTML = '<div class="empty">Loading...</div>';
+  try {
+    state.listing = await api(`/api/browse?root=${root}&path=${encodeURIComponent(path)}`);
+  } catch (e) {
+    state.listing = null;
+    $("#list").innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    if (path) { $("#crumbs").innerHTML = `<a data-p="">Back to top</a>`; }
+    return;
+  }
+  state.sel = null;
+  renderCrumbs(); renderList(); renderAction();
+}
+
+function renderCrumbs() {
+  const root = state.root, path = state.path[root];
+  const parts = path ? path.split("/") : [];
+  let html = `<a data-p="">${root === "source" ? "Drives" : "NAS"}</a>`;
+  parts.forEach((p, i) => { html += ` / <a data-p="${esc(parts.slice(0, i + 1).join("/"))}">${esc(p)}</a>`; });
+  html += `<span class="tools">`;
+  if (root === "dest") html += `<button class="btn small" id="useDest">Ingest into this folder</button>`;
+  html += `<button class="btn small" id="refresh">Refresh</button></span>`;
+  $("#crumbs").innerHTML = html;
+  $("#refresh").onclick = load;
+  const ud = $("#useDest");
+  if (ud) ud.onclick = () => { state.destFolder = path; store.set("destFolder", path); ud.textContent = "Destination set ✓"; };
+}
+
+function renderList() {
+  const L = state.listing, root = state.root;
+  let html = "";
+  if (L.here_is_dcp) {
+    html += `<div class="row ${state.sel === "." ? "sel" : ""}" data-here="1"><span class="ico">&#127902;</span>
+      <div class="name"><div>This folder is a DCP package</div><div class="sub">${esc(L.here.titles.join(" · ") || "untitled")}</div></div>
+      <span class="badge b-dcp">${esc(L.here.standard)}</span></div>`;
+  }
+  if (!L.entries.length && !L.here_is_dcp) {
+    html += `<div class="empty">${root === "source" && !L.path ? "No drives found. Plug in a USB drive and press Refresh." : "Empty folder"}</div>`;
+  }
+  for (const e of L.entries) {
+    const isSel = state.sel === e.name;
+    if (e.type === "dir") {
+      const ico = e.dcp ? "&#127902;" : (root === "source" && !L.path ? "&#128189;" : "&#128193;");
+      html += `<div class="row ${isSel ? "sel" : ""}" data-name="${esc(e.name)}" data-dir="1">
+        <span class="ico">${ico}</span>
+        <div class="name"><div>${esc(e.name)}</div>${e.dcp ? `<div class="sub">${esc(e.titles.join(" · ") || "untitled")}</div>` : ""}</div>
+        ${e.dcp ? `<span class="badge b-dcp">DCP ${esc(e.standard)}</span>` : ""}</div>`;
+    } else {
+      html += `<div class="row ${isSel ? "sel" : ""}" data-name="${esc(e.name)}"><span class="ico">&#128196;</span>
+        <div class="name">${esc(e.name)}</div><span class="sub">${human(e.size)}</span></div>`;
+    }
+  }
+  $("#list").innerHTML = html;
+}
+
+$("#list").addEventListener("click", ev => {
+  const row = ev.target.closest(".row"); if (!row) return;
+  state.sel = row.dataset.here ? "." : row.dataset.name;
+  // toggle the class instead of re-rendering, so double-click still hits the same element
+  document.querySelectorAll("#list .row.sel").forEach(r => r.classList.remove("sel"));
+  row.classList.add("sel");
+  renderAction();
+});
+$("#list").addEventListener("dblclick", ev => {
+  const row = ev.target.closest(".row"); if (!row || !row.dataset.dir) return;
+  const p = state.path[state.root];
+  state.path[state.root] = p ? `${p}/${row.dataset.name}` : row.dataset.name;
+  load();
+});
+$("#crumbs").addEventListener("click", ev => {
+  const a = ev.target.closest("a"); if (!a) return;
+  state.path[state.root] = a.dataset.p; load();
+});
+document.querySelectorAll(".tab").forEach(t => t.onclick = () => {
+  document.querySelectorAll(".tab").forEach(x => x.classList.toggle("active", x === t));
+  state.root = t.dataset.root; load();
+});
+
+function selPath() {
+  const p = state.path[state.root];
+  if (state.sel === ".") return p;
+  return p ? `${p}/${state.sel}` : state.sel;
+}
+
+async function renderAction() {
+  const box = $("#action");
+  const L = state.listing;
+  if (!state.sel || !L) { box.hidden = true; return; }
+  box.hidden = false;
+  const entry = state.sel === "." ? { name: (L.path.split("/").pop() || "drive"), type: "dir", dcp: true, titles: L.here.titles, standard: L.here.standard }
+                                  : L.entries.find(e => e.name === state.sel);
+  if (!entry) { box.hidden = true; return; }
+  const path = selPath();
+  const isTopDrive = state.root === "source" && !L.path && state.sel !== ".";
+  const title = entry.dcp && entry.titles.length ? entry.titles[0] : entry.name;
+  let defaultName = entry.name;
+  if (state.sel === "." && !L.path.includes("/") && entry.titles.length) defaultName = entry.titles[0];
+
+  let html = `<div class="title">${esc(title)}</div>
+    <div class="meta">${entry.dcp ? `DCP (${esc(entry.standard)}) · ` : ""}${esc(state.root === "source" ? "USB" : "NAS")}:/${esc(path)} · <span id="selSize">size…</span></div>`;
+
+  if (state.root === "source") {
+    html += `
+      <div class="field"><label>Copy into</label><div class="sub">NAS:/${esc(state.destFolder || "")}
+        <span style="color:var(--muted)">(change in the NAS tab)</span></div></div>
+      <div class="field"><label>Folder name</label><input type="text" id="destName" value="${esc(defaultName)}"></div>
+      <div class="buttons">
+        <button class="btn primary" id="goCopy">${entry.dcp ? "Ingest + verify" : "Copy + verify"}</button>
+        ${entry.dcp ? `<button class="btn" id="goVerify">Verify on drive only</button>` : ""}
+        <label class="chk"><input type="checkbox" id="overwrite"> overwrite if exists</label>
+      </div>`;
+    if (isTopDrive) html += `<div class="hint" style="padding:8px 0 0">This copies the whole drive. Open it (double-click) to pick a single DCP.</div>`;
+  } else {
+    html += `<div class="buttons"><button class="btn primary" id="goVerify">Verify against PKL</button></div>
+      ${entry.dcp ? "" : `<div class="hint" style="padding:8px 0 0">Not a DCP folder. Verify works if an ASSETMAP is in this folder or a parent.</div>`}`;
+  }
+  html += `<div class="err" id="actErr"></div>`;
+  box.innerHTML = html;
+
+  const go = async body => {
+    $("#actErr").textContent = "";
+    try { await api("/api/jobs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); pollSoon(); }
+    catch (e) { $("#actErr").textContent = e.message; }
+  };
+  const c = $("#goCopy");
+  if (c) c.onclick = () => go({ kind: "copy", root: "source", path, dest_folder: state.destFolder, dest_name: $("#destName").value, overwrite: $("#overwrite").checked });
+  const v = $("#goVerify");
+  if (v) v.onclick = () => go({ kind: "verify", root: state.root, path });
+
+  try { const s = await api(`/api/size?root=${state.root}&path=${encodeURIComponent(path)}`); const el = $("#selSize"); if (el && selPath() === path) el.textContent = human(s.size); } catch {}
+}
+
+// ------------------------------------------------------------------ jobs
+let pollTimer = null;
+function pollSoon() { clearTimeout(pollTimer); pollTimer = setTimeout(poll, 200); }
+
+const STATUS = {
+  queued: ["Queued", "b-mut"], running: ["Running", "b-run"], passed: ["Passed", "b-ok"],
+  failed: ["Failed", "b-bad"], error: ["Error", "b-bad"], cancelled: ["Cancelled", "b-mut"],
+};
+
+async function poll() {
+  let jobs = [];
+  try { jobs = await api("/api/jobs"); } catch { pollTimer = setTimeout(poll, 5000); return; }
+  await renderJobs(jobs);
+  const active = jobs.some(j => j.status === "running" || j.status === "queued");
+  pollTimer = setTimeout(poll, active ? 1000 : 5000);
+  if (!active) refreshSpace();
+}
+
+async function renderJobs(jobs) {
+  const box = $("#jobs");
+  if (!jobs.length) { box.innerHTML = '<div class="empty">No jobs yet. Pick a DCP on the left.</div>'; return; }
+  const details = {};
+  for (const id of state.open) { try { details[id] = await api(`/api/jobs/${id}`); } catch {} }
+  box.innerHTML = jobs.map(j => {
+    const [label, cls] = STATUS[j.status] || [j.status, "b-mut"];
+    const titles = j.package && j.package.titles && j.package.titles.length ? j.package.titles.join(" · ") : j.source.split("/").pop();
+    const pct = j.bytes_total ? Math.min(100, 100 * j.bytes_done / j.bytes_total) : 0;
+    let body = "";
+    if (j.status === "running") {
+      const left = j.speed > 0 ? (j.bytes_total - j.bytes_done) / j.speed : null;
+      body = `<div class="bar ${j.phase === "verifying" ? "verifying" : ""}"><div style="width:${pct.toFixed(1)}%"></div></div>
+        <div class="stats"><span>${esc(j.phase)} \u00b7 ${pct.toFixed(1)}% overall</span><span>${human(j.speed)}/s</span>
+        ${left != null ? `<span>~${dur(left)} left</span>` : ""}<span style="word-break:break-all">${esc(j.current_file)}</span></div>`;
+    } else if (j.summary) {
+      body = `<div class="summary ${j.status === "passed" ? "ok" : (j.status === "cancelled" ? "" : "bad")}">${esc(j.summary)}</div>`;
+    }
+    const d = details[j.id];
+    let files = "";
+    if (d) {
+      files = `<div class="files"><table><tr><th></th><th>File</th><th>Size</th><th>Result</th></tr>${d.files.map(f =>
+        `<tr><td>${f.status === "ok" ? '<span class="badge b-ok">OK</span>' : f.status === "error" ? '<span class="badge b-bad">BAD</span>' : '<span class="badge b-mut">…</span>'}</td>
+         <td class="n">${esc(f.path)}</td><td>${human(f.size)}</td><td>${esc(f.note)}</td></tr>`).join("")}</table></div>`;
+      if (d.messages && d.messages.length) files += `<div class="msgs">${d.messages.map(m => "• " + esc(m)).join("<br>")}</div>`;
+    }
+    const done = !["running", "queued"].includes(j.status);
+    return `<div class="job" data-id="${esc(j.id)}">
+      <div class="top"><div class="jt">${j.kind === "copy" ? "Ingest" : "Verify"}: ${esc(titles)}</div><span class="badge ${cls}">${label}</span></div>
+      <div class="path">${esc(j.source)}${j.dest ? " → NAS:" + esc(j.dest) : ""}</div>
+      ${body}
+      <div class="jb">
+        ${!done ? `<button class="btn small" data-act="cancel">Cancel</button>` : ""}
+        <button class="btn small" data-act="files">${state.open.has(j.id) ? "Hide files" : "Files"}</button>
+        ${done ? `<a class="btn small" href="/api/jobs/${esc(j.id)}/report" target="_blank" style="text-decoration:none">Report</a>` : ""}
+      </div>${files}</div>`;
+  }).join("");
+}
+
+$("#jobs").addEventListener("click", async ev => {
+  const b = ev.target.closest("button[data-act]"); if (!b) return;
+  const id = b.closest(".job").dataset.id;
+  if (b.dataset.act === "cancel") {
+    if (!confirm("Cancel this job? A partly copied folder stays on the NAS.")) return;
+    try { await api(`/api/jobs/${id}/cancel`, { method: "POST" }); } catch (e) { alert(e.message); }
+  } else if (b.dataset.act === "files") {
+    state.open.has(id) ? state.open.delete(id) : state.open.add(id);
+  }
+  pollSoon();
+});
+
+async function refreshSpace() {
+  try {
+    const i = await api("/api/info");
+    if (i.dest_space) $("#space").textContent = `NAS free: ${human(i.dest_space.free)} of ${human(i.dest_space.total)}`;
+  } catch {}
+}
+
+load(); poll(); refreshSpace();
+</script>
+</body>
+</html>
