@@ -195,6 +195,57 @@ def info():
     return {"source_dir": SOURCE_DIR, "dest_dir": DEST_DIR, "dest_space": space(DEST_DIR)}
 
 
+@app.get("/api/diagnostics", response_class=PlainTextResponse)
+def diagnostics():
+    """What the container can see of the drives - for troubleshooting."""
+    out = [f"SOURCE_GLOB = {SOURCE_GLOB or '(not set)'}", f"SOURCE_DIR  = {SOURCE_DIR}", ""]
+    if SOURCE_GLOB:
+        roots = sorted({os.path.dirname(os.path.dirname(pat.strip())) for pat in SOURCE_GLOB.split(",")})
+        for r in roots:
+            try:
+                names = sorted(os.listdir(r))
+                vols = [n for n in names if n.lower().startswith("volume")]
+                out.append(f"{r}: volume* entries = {vols}")
+            except OSError as e:
+                out.append(f"{r}: cannot list ({e})")
+        out.append("")
+        for pat in SOURCE_GLOB.split(","):
+            pat = pat.strip()
+            parent_pat = os.path.dirname(pat)
+            for parent in sorted(glob.glob(parent_pat)):
+                try:
+                    kids = sorted(os.listdir(parent))
+                except OSError as e:
+                    kids = f"cannot list ({e})"
+                out.append(f"{parent}: {kids}")
+            for p in sorted(glob.glob(pat)):
+                line = f"  {p}: isdir={os.path.isdir(p)} ismount={os.path.ismount(p)}"
+                try:
+                    with os.scandir(p) as it:
+                        n = sum(1 for _ in it)
+                    line += f" entries={n}"
+                except OSError as e:
+                    line += f" LIST ERROR: {e}"
+                try:
+                    line += f" writable={os.access(p, os.W_OK)}"
+                except OSError:
+                    pass
+                out.append(line)
+    out += ["", "Drives Checkreel shows:", f"  {list(drives().keys())}", "", "Mounts (container view):"]
+    try:
+        with open("/proc/self/mountinfo") as f:
+            for ln in f:
+                parts = ln.split()
+                mp = parts[4]
+                if mp in ("/host", "/") or "volumeUSB" in mp or "volumeSATA" in mp or "usbshare" in mp:
+                    fstype = parts[parts.index("-") + 1] if "-" in parts else "?"
+                    opt = " ".join(x for x in parts[6:parts.index("-")] if ":" in x) if "-" in parts else ""
+                    out.append(f"  {mp}  type={fstype}  {opt or 'private'}")
+    except OSError as e:
+        out.append(f"  cannot read mountinfo: {e}")
+    return "\n".join(out) + "\n"
+
+
 @app.get("/api/browse")
 def browse(root: str, path: str = ""):
     if root == "source" and not path.strip("/"):

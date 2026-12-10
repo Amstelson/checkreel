@@ -161,7 +161,7 @@ function renderList() {
       <span class="badge b-dcp">${esc(L.here.standard)}</span></div>`;
   }
   if (!L.entries.length && !L.here_is_dcp) {
-    html += `<div class="empty">${root === "source" && !L.path ? "No drives found. Plug in a USB drive and press Refresh." : "Empty folder"}</div>`;
+    html += `<div class="empty">${root === "source" && !L.path ? "No drives found. Plug in a USB drive and press Refresh. <br><a href='/api/diagnostics' target='_blank' style='color:var(--info)'>Drive not showing? Open diagnostics</a>" : "Empty folder"}</div>`;
   }
   for (const e of L.entries) {
     const isSel = state.sel === e.name;
