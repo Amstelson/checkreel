@@ -28,6 +28,6 @@ services:
         bind:
           propagation: rslave
       # Where copies go (a shared folder on the NAS)
-      - /volume1/DCP:/dest
+      - /volume1/DCP:/dest:rslave
       # App settings, job history and reports
       - /volume1/docker/checkreel:/config
