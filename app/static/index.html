@@ -559,7 +559,7 @@ $("#qCancel").onclick = async () => { if (confirm("Cancel all jobs that are stil
 async function refreshSpace() {
   try {
     const i = await api("/api/info");
-    if (i.dest_space) $("#space").textContent = `NAS free: ${human(i.dest_space.free)} of ${human(i.dest_space.total)}`;
+    if (i.dest_space) $("#space").textContent = `NAS free: ${human(i.dest_space.free)} of ${human(i.dest_space.total)}  \u00b7  version ${i.version}`;
   } catch {}
 }
 

@@ -195,7 +195,8 @@ def info():
             return {"total": u.total, "free": u.free}
         except OSError:
             return None
-    return {"source_dir": SOURCE_DIR, "dest_dir": DEST_DIR, "dest_space": space(DEST_DIR)}
+    return {"source_dir": SOURCE_DIR, "dest_dir": DEST_DIR, "dest_space": space(DEST_DIR),
+            "version": os.environ.get("CHECKREEL_VERSION", "dev")[:7]}
 
 
 @app.get("/api/diagnostics", response_class=PlainTextResponse)
