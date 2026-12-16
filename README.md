@@ -16,6 +16,16 @@ A small web app for a Synology NAS (or any Docker host) that copies DCPs, zipped
 - Checkreel never writes to the drive it is copying from, and only writes to a drive when you choose *Copy to drive*.
 - Optional login (HTTP basic auth).
 
+### Using it
+
+- **Transfers page** has two panes: **From** on the left and **To** on the right. Each pane switches between **Drives** (USB/eSATA) and the **NAS**, so you can copy drive → NAS, NAS → drive, or drive → drive.
+- Tick any number of DCPs, folders, zips or files on the left, open the target folder on the right (or make one with **+ New folder**), then press **Copy + verify**. **Each ticked item becomes its own job** in the queue, so one bad DCP doesn't hold up the rest.
+- **⇄** swaps From and To.
+- Zips: by default, zipped DCPs are extracted and other zips are kept as `.zip`. You can choose *extract all* or *keep all* instead.
+- **Verify only** checks the ticked items in place.
+- **Queue**: *Clear successful* removes passed jobs, *Clear all finished* removes everything that's done, and ✕ removes a single job. Cleared jobs stay in the history.
+- **History page**: every transfer ever made, with search, filter by result or type, file details, reports and **Export CSV**.
+
 ### Reference hashes it checks against
 
 | Reference | Where it comes from |
@@ -75,7 +85,7 @@ Instead of pulling the image, you can build it on the NAS. Copy this whole folde
 | `SOURCE_GLOB` | *(empty)* | Comma-separated patterns that find drives, e.g. `/host/volumeUSB*/usbshare*` |
 | `SOURCE_DIR` | `/sources` | Used when `SOURCE_GLOB` is empty: each subfolder is shown as a drive |
 | `DEST_DIR` | `/dest` | Where copies go |
-| `CONFIG_DIR` | `/config` | Job history and reports |
+| `CONFIG_DIR` | `/config` | Job history (`checkreel.db`) and reports |
 | `TZ` | | Time zone for the reports |
 
 ## Notes and limits

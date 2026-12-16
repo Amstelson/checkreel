@@ -7,106 +7,210 @@
 <link rel="icon" type="image/png" href="/icon.png">
 <style>
   :root {
-    --bg: #111317; --panel: #1a1d23; --panel2: #22262e; --line: #2e333d;
-    --text: #e6e8ec; --muted: #9098a6; --accent: #e8b44a; --ok: #4cc38a; --bad: #ef5d5d; --info: #5aa9e6;
+    --bg: #111317; --panel: #1a1d23; --panel2: #22262e; --line: #2e333d; --line2: #23272f;
+    --text: #e6e8ec; --muted: #9098a6; --accent: #e8b44a; --accent-d: #2a2416; --ok: #4cc38a; --bad: #ef5d5d; --info: #5aa9e6;
   }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
-  header { display: flex; align-items: center; gap: 16px; padding: 14px 22px; border-bottom: 1px solid var(--line); background: var(--panel); }
-  header h1 { font-size: 18px; margin: 0; letter-spacing: .3px; }
-  header h1 span { color: var(--accent); }
+  a { color: var(--info); }
+  button { font: inherit; }
+
+  header { display: flex; align-items: center; gap: 22px; padding: 12px 22px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 18px; margin: 0; display: flex; align-items: center; gap: 8px; }
+  header h1 img { width: 22px; height: 22px; }
+  nav { display: flex; gap: 4px; }
+  nav a { color: var(--muted); text-decoration: none; padding: 6px 12px; border-radius: 7px; }
+  nav a.active { color: var(--text); background: var(--panel2); }
   header .space { margin-left: auto; color: var(--muted); font-size: 13px; }
-  main { display: grid; grid-template-columns: minmax(380px, 1fr) minmax(420px, 1.15fr); gap: 18px; padding: 18px 22px; }
-  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+
+  .page { padding: 18px 22px 40px; max-width: 1500px; margin: 0 auto; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
-  .tabs { display: flex; gap: 4px; }
-  .tab { background: none; border: 1px solid transparent; color: var(--muted); padding: 4px 10px; border-radius: 6px; cursor: pointer; font: inherit; text-transform: none; letter-spacing: 0; font-size: 13px; }
-  .tab.active { color: var(--text); background: var(--panel2); border-color: var(--line); }
-  .crumbs { padding: 10px 16px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-  .crumbs a { color: var(--info); cursor: pointer; text-decoration: none; }
-  .crumbs .tools { margin-left: auto; display: flex; gap: 6px; }
-  .list { max-height: 52vh; overflow: auto; }
-  .row { display: flex; align-items: center; gap: 10px; padding: 9px 16px; border-bottom: 1px solid #23272f; cursor: pointer; }
+
+  /* ---------- panes ---------- */
+  .panes { display: grid; grid-template-columns: 1fr 44px 1fr; gap: 0; align-items: stretch; }
+  .mid { display: flex; align-items: center; justify-content: center; }
+  .swap { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel2); color: var(--text); cursor: pointer; font-size: 16px; }
+  .swap:hover { border-color: var(--accent); color: var(--accent); }
+  @media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .mid { padding: 8px 0; } .swap { transform: rotate(90deg); } }
+
+  .pane { display: flex; flex-direction: column; min-height: 420px; }
+  .phead { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  .plabel { font-size: 12px; font-weight: 700; letter-spacing: 1px; color: var(--muted); width: 40px; }
+  .seg { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
+  .seg button { background: none; border: 0; color: var(--muted); padding: 4px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+  .seg button.on { background: var(--panel2); color: var(--text); }
+  .phead .tools { margin-left: auto; display: flex; gap: 6px; }
+  .crumbs { padding: 8px 14px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 37px; }
+  .crumbs a { cursor: pointer; text-decoration: none; }
+  .crumbs a:hover { text-decoration: underline; }
+  .crumbs .cur { color: var(--text); }
+
+  .list { flex: 1; max-height: 50vh; min-height: 260px; overflow: auto; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--line2); cursor: pointer; user-select: none; }
   .row:hover { background: var(--panel2); }
-  .row.sel { background: #2a2416; outline: 1px solid #5a4a22; }
-  .row .ico { width: 20px; text-align: center; opacity: .85; }
-  .row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row.sel { background: var(--accent-d); }
+  .row.dim { opacity: .45; cursor: default; }
+  .row.dim:hover { background: none; }
+  .row.headrow { cursor: default; background: #171a1f; font-size: 12px; color: var(--muted); position: sticky; top: 0; z-index: 1; }
+  .row.headrow:hover { background: #171a1f; }
+  .row input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; cursor: pointer; }
+  .row .ico { width: 20px; text-align: center; opacity: .85; flex: none; }
+  .row .name { flex: 1; min-width: 0; }
+  .row .name .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .name .t.link:hover { color: var(--accent); text-decoration: underline; }
   .row .sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .sz { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .chev { color: var(--muted); font-size: 18px; padding: 0 4px; }
+  .row:hover .chev { color: var(--text); }
+  .banner { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: #201c12; border-bottom: 1px solid #4a3d1d; font-size: 13px; }
+  .banner .t { flex: 1; }
+  .pfoot { padding: 9px 14px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); background: #171a1f; min-height: 40px; display: flex; align-items: center; gap: 8px; }
+  .pfoot b { color: var(--text); font-weight: 600; }
+  .empty { padding: 30px 16px; color: var(--muted); text-align: center; }
+
   .badge { font-size: 11px; padding: 1px 7px; border-radius: 10px; border: 1px solid; white-space: nowrap; }
   .b-dcp { color: var(--accent); border-color: #6b5422; }
   .b-ok { color: var(--ok); border-color: #2b6b4e; }
   .b-bad { color: var(--bad); border-color: #7a2f2f; }
   .b-run { color: var(--info); border-color: #2c5677; }
   .b-mut { color: var(--muted); border-color: var(--line); }
-  .empty { padding: 26px 16px; color: var(--muted); text-align: center; }
-  .action { padding: 14px 16px; border-top: 1px solid var(--line); background: #171a1f; }
-  .action .title { font-weight: 600; margin-bottom: 2px; word-break: break-all; }
-  .action .meta { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
-  .field { display: grid; grid-template-columns: 110px 1fr; gap: 8px; align-items: center; margin-bottom: 8px; font-size: 13px; }
-  .field label { color: var(--muted); }
-  input[type=text] { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; font: inherit; width: 100%; }
-  .btn { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 7px 13px; font: inherit; cursor: pointer; white-space: nowrap; }
+
+  .btn { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 7px 13px; cursor: pointer; white-space: nowrap; text-decoration: none; display: inline-block; }
   .btn:hover { border-color: #49505d; }
   .btn.primary { background: var(--accent); color: #1b1505; border-color: var(--accent); font-weight: 600; }
+  .btn.primary:hover { filter: brightness(1.08); }
   .btn.small { padding: 3px 9px; font-size: 12px; }
-  .btn:disabled { opacity: .45; cursor: default; }
-  .buttons { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
-  .chkrow { display: flex; gap: 14px; flex-wrap: wrap; }
-  .chk { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
-  .job { padding: 13px 16px; border-bottom: 1px solid var(--line); }
+  .btn.ghost { background: none; }
+  .btn:disabled { opacity: .4; cursor: default; filter: none; }
+  select, input[type=text], input[type=search] { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; font: inherit; }
+
+  /* ---------- action bar ---------- */
+  .actionbar { margin: 14px 0 18px; padding: 12px 16px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .actionbar .what { flex: 1; min-width: 260px; }
+  .actionbar .what .big { font-size: 15px; font-weight: 600; }
+  .actionbar .what .small { color: var(--muted); font-size: 12px; margin-top: 2px; word-break: break-all; }
+  .opt { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+  .msg { width: 100%; font-size: 13px; }
+  .msg.err { color: var(--bad); } .msg.ok { color: var(--ok); }
+
+  /* ---------- queue ---------- */
+  .qhead { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .qhead h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin: 0; }
+  .qhead .counts { color: var(--muted); font-size: 13px; }
+  .qhead .tools { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+  .job { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .job:last-child { border-bottom: 0; }
   .job .top { display: flex; gap: 10px; align-items: center; }
   .job .jt { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .job .kind { color: var(--muted); font-weight: 400; }
   .job .path { color: var(--muted); font-size: 12px; margin-top: 2px; word-break: break-all; }
+  .x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 16px; padding: 0 4px; line-height: 1; }
+  .x:hover { color: var(--text); }
   .bar { height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; margin: 9px 0 5px; border: 1px solid var(--line); }
   .bar > div { height: 100%; background: var(--info); transition: width .5s; }
-  .bar.verifying > div { background: var(--accent); }
-  .job .stats { font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
-  .job .summary { margin-top: 6px; font-size: 13px; }
+  .bar.verifying > div, .bar.testing > div { background: var(--accent); }
+  .stats { font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
+  .summary { margin-top: 6px; font-size: 13px; }
   .summary.ok { color: var(--ok); } .summary.bad { color: var(--bad); }
-  .job .jb { display: flex; gap: 6px; margin-top: 8px; }
-  .files { margin-top: 10px; font-size: 12px; border: 1px solid var(--line); border-radius: 6px; max-height: 320px; overflow: auto; }
+  .jb { display: flex; gap: 6px; margin-top: 8px; }
+  .files { margin-top: 10px; font-size: 12px; border: 1px solid var(--line); border-radius: 6px; max-height: 340px; overflow: auto; }
   .files table { width: 100%; border-collapse: collapse; }
   .files td, .files th { padding: 5px 8px; border-bottom: 1px solid #262a32; text-align: left; vertical-align: top; }
   .files th { color: var(--muted); font-weight: 500; position: sticky; top: 0; background: var(--panel); }
   .files td.n { word-break: break-all; }
-  .files td:nth-child(3) { white-space: nowrap; }
+  .files td.s { white-space: nowrap; }
   .msgs { font-size: 12px; color: var(--muted); margin-top: 6px; }
-  .err { color: var(--bad); font-size: 13px; margin-top: 8px; }
-  .hint { color: var(--muted); font-size: 12px; padding: 10px 16px; }
+
+  /* ---------- history ---------- */
+  .filters { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .filters input[type=search] { min-width: 260px; flex: 1; max-width: 420px; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+  table.hist { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.hist > thead > tr > th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; padding: 9px 12px; border-bottom: 1px solid var(--line); background: #171a1f; position: sticky; top: 53px; }
+  table.hist > tbody > tr > td { padding: 9px 12px; border-bottom: 1px solid var(--line2); vertical-align: top; }
+  table.hist tr.r { cursor: pointer; }
+  table.hist tr.r:hover > td { background: var(--panel2); }
+  table.hist > tbody > tr > td.title { font-weight: 600; }
+  table.hist > tbody > tr > td .p { color: var(--muted); font-size: 12px; font-weight: 400; word-break: break-all; }
+  table.hist > tbody > tr > td.nw { white-space: nowrap; color: var(--muted); }
+  table.hist tr.det > td { background: #15181d; }
+  .more { padding: 14px; text-align: center; }
 </style>
 </head>
 <body>
 <header>
-  <h1><img src="/icon.png" alt="" style="width:22px;height:22px;vertical-align:-4px;margin-right:6px">Checkreel</h1>
+  <h1><img src="/icon.png" alt="">Checkreel</h1>
+  <nav><a href="#/" id="navT">Transfers</a><a href="#/history" id="navH">History</a></nav>
   <div class="space" id="space"></div>
 </header>
 
-<main>
-  <section class="card">
-    <h2>
-      <div class="tabs">
-        <button class="tab active" data-root="source">USB drives</button>
-        <button class="tab" data-root="dest">NAS</button>
-      </div>
-    </h2>
-    <div class="crumbs" id="crumbs"></div>
-    <div class="list" id="list"></div>
-    <div class="action" id="action" hidden></div>
-  </section>
+<!-- =========================== TRANSFERS =========================== -->
+<div class="page" id="pageT">
+  <div class="panes">
+    <section class="card pane" id="from"></section>
+    <div class="mid"><button class="swap" id="swap" title="Swap From and To">&#8644;</button></div>
+    <section class="card pane" id="to"></section>
+  </div>
+
+  <div class="card actionbar">
+    <div class="what"><div class="big" id="actWhat">Tick items on the left</div><div class="small" id="actWhere"></div></div>
+    <label class="opt" id="zipOpt" hidden>Zips
+      <select id="zipMode">
+        <option value="auto">extract zipped DCPs, keep other zips</option>
+        <option value="extract">extract all zips</option>
+        <option value="keep">keep all as .zip</option>
+      </select></label>
+    <label class="opt"><input type="checkbox" id="overwrite"> overwrite existing</label>
+    <button class="btn" id="btnVerify" disabled>Verify only</button>
+    <button class="btn primary" id="btnCopy" disabled>Copy + verify &rarr;</button>
+    <div class="msg" id="actMsg" hidden></div>
+  </div>
 
   <section class="card">
-    <h2>Jobs</h2>
-    <div id="jobs"><div class="empty">No jobs yet. Pick a DCP or file on the left.</div></div>
+    <div class="qhead">
+      <h2>Queue</h2><span class="counts" id="qCounts"></span>
+      <div class="tools">
+        <button class="btn small" id="qCancel">Cancel waiting</button>
+        <button class="btn small" id="qClearOk">Clear successful</button>
+        <button class="btn small" id="qClearAll">Clear all finished</button>
+      </div>
+    </div>
+    <div id="jobs"><div class="empty">Nothing in the queue.</div></div>
   </section>
-</main>
+</div>
+
+<!-- =========================== HISTORY =========================== -->
+<div class="page" id="pageH" hidden>
+  <section class="card">
+    <div class="filters">
+      <input type="search" id="hQ" placeholder="Search title, path or result...">
+      <select id="hStatus">
+        <option value="">All results</option><option value="passed">Passed</option><option value="failed">Failed</option>
+        <option value="error">Error</option><option value="cancelled">Cancelled</option>
+      </select>
+      <select id="hKind">
+        <option value="">All types</option><option value="copy">Copy</option><option value="extract">Extract</option><option value="verify">Verify</option>
+      </select>
+      <a class="btn small" id="hCsv" href="/api/history.csv">Export CSV</a>
+      <div class="chips" id="hStats"></div>
+    </div>
+    <table class="hist">
+      <thead><tr><th>Date</th><th>Item</th><th>From &rarr; To</th><th>Size</th><th>Time</th><th>Result</th></tr></thead>
+      <tbody id="hBody"></tbody>
+    </table>
+    <div class="more" id="hMore" hidden><button class="btn" id="hMoreBtn">Load more</button></div>
+  </section>
+</div>
 
 <script>
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const human = n => { if (n == null) return "?"; const u = ["B","KB","MB","GB","TB"]; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + " " + u[i]; };
-const dur = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = s%60; return h ? `${h}h ${m}m` : m ? `${m}m ${x}s` : `${x}s`; };
-const store = { get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+const dur = s => { if (s == null || isNaN(s)) return ""; s = Math.max(0, Math.round(s)); const h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = s%60; return h ? `${h}h ${m}m` : m ? `${m}m ${x}s` : `${x}s`; };
+const fmtDate = t => { const d = new Date(t * 1000); return d.toLocaleDateString(undefined, { day: "2-digit", month: "2-digit", year: "numeric" }) + " " + d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }); };
+const store = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+const locName = (root, path) => (root === "dest" ? "NAS" : "Drives") + (path ? " / " + path.split("/").join(" / ") : "");
+const ICO = { drive: "&#128189;", dcp: "&#127902;", dir: "&#128193;", zip: "&#128230;", video: "&#127916;", audio: "&#127925;", image: "&#128444;", checksum: "&#128273;", file: "&#128196;" };
 
 async function api(url, opts) {
   const r = await fetch(url, opts);
@@ -115,260 +219,342 @@ async function api(url, opts) {
   if (!r.ok) throw new Error((data && data.error) || r.statusText);
   return data;
 }
+const post = (url, body) => api(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) });
 
-const state = { root: "source", path: { source: "", dest: "" }, listing: null, sel: null,
-                destFolder: store.get("destFolder", ""), driveTarget: store.get("driveTarget", ""), open: new Set() };
+// =================================================================== panes
+const panes = {
+  from: Object.assign({ id: "from", label: "FROM", root: "source", path: "", listing: null, sel: new Set(), error: null }, store.get("paneFrom", {}), { sel: new Set(), listing: null }),
+  to:   Object.assign({ id: "to",   label: "TO",   root: "dest",   path: "", listing: null, error: null }, store.get("paneTo", {}), { listing: null }),
+};
+const sizeCache = new Map();
 
-// ------------------------------------------------------------------ browser
-async function load() {
-  const root = state.root, path = state.path[root];
-  $("#list").innerHTML = '<div class="empty">Loading...</div>';
+function savePanes() {
+  store.set("paneFrom", { root: panes.from.root, path: panes.from.path });
+  store.set("paneTo", { root: panes.to.root, path: panes.to.path });
+}
+
+async function loadPane(p, keepSel = false) {
+  if (!keepSel && p.sel) p.sel.clear();
+  p.error = null;
   try {
-    state.listing = await api(`/api/browse?root=${root}&path=${encodeURIComponent(path)}`);
+    p.listing = await api(`/api/browse?root=${p.root}&path=${encodeURIComponent(p.path)}`);
   } catch (e) {
-    state.listing = null;
-    $("#list").innerHTML = `<div class="empty">${esc(e.message)}</div>`;
-    if (path) { $("#crumbs").innerHTML = `<a data-p="">Back to top</a>`; }
-    return;
+    p.listing = null; p.error = e.message;
+    if (p.path) { p.path = ""; savePanes(); return loadPane(p); }   // folder vanished (drive unplugged): go back to top
   }
-  state.sel = null;
-  renderCrumbs(); renderList(); renderAction();
+  savePanes();
+  renderPane(p);
+  renderAction();
 }
 
-function renderCrumbs() {
-  const root = state.root, path = state.path[root];
-  const parts = path ? path.split("/") : [];
-  let html = `<a data-p="">${root === "source" ? "Drives" : "NAS"}</a>`;
-  parts.forEach((p, i) => { html += ` / <a data-p="${esc(parts.slice(0, i + 1).join("/"))}">${esc(p)}</a>`; });
-  html += `<span class="tools">`;
-  if (root === "dest") html += `<button class="btn small" id="useDest">Copy drive files here</button>`;
-  if (root === "source" && path) html += `<button class="btn small" id="useDrive">Copy NAS files here</button>`;
-  html += `<button class="btn small" id="refresh">Refresh</button></span>`;
-  $("#crumbs").innerHTML = html;
-  $("#refresh").onclick = load;
-  const ud = $("#useDest");
-  if (ud) ud.onclick = () => { state.destFolder = path; store.set("destFolder", path); ud.textContent = "Destination set \u2713"; };
-  const uv = $("#useDrive");
-  if (uv) uv.onclick = () => { state.driveTarget = path; store.set("driveTarget", path); uv.textContent = "Drive destination set \u2713"; };
+function entryIcon(e, p) {
+  if (e.type === "dir") return e.dcp ? ICO.dcp : (p.root === "source" && !p.path ? ICO.drive : ICO.dir);
+  return ICO[e.kind] || ICO.file;
 }
 
-function renderList() {
-  const L = state.listing, root = state.root;
-  let html = "";
-  if (L.here_is_dcp) {
-    html += `<div class="row ${state.sel === "." ? "sel" : ""}" data-here="1"><span class="ico">&#127902;</span>
-      <div class="name"><div>This folder is a DCP package</div><div class="sub">${esc(L.here.titles.join(" · ") || "untitled")}</div></div>
-      <span class="badge b-dcp">${esc(L.here.standard)}</span></div>`;
-  }
-  if (!L.entries.length && !L.here_is_dcp) {
-    html += `<div class="empty">${root === "source" && !L.path ? "No drives found. Plug in a USB drive and press Refresh. <br><a href='/api/diagnostics' target='_blank' style='color:var(--info)'>Drive not showing? Open diagnostics</a>" : "Empty folder"}</div>`;
-  }
-  for (const e of L.entries) {
-    const isSel = state.sel === e.name;
-    if (e.type === "dir") {
-      const ico = e.dcp ? "&#127902;" : (root === "source" && !L.path ? "&#128189;" : "&#128193;");
-      html += `<div class="row ${isSel ? "sel" : ""}" data-name="${esc(e.name)}" data-dir="1">
-        <span class="ico">${ico}</span>
-        <div class="name"><div>${esc(e.name)}</div>${e.dcp ? `<div class="sub">${esc(e.titles.join(" · ") || "untitled")}</div>` : ""}</div>
-        ${e.dcp ? `<span class="badge b-dcp">DCP ${esc(e.standard)}</span>` : ""}
-        <button class="btn small" data-open="1" title="Open folder">Open \u203a</button></div>`;
-    } else {
-      const ICO = { zip: "&#128230;", video: "&#127916;", audio: "&#127925;", image: "&#128444;", checksum: "&#128273;", file: "&#128196;" };
-      const z = e.zip;
-      let sub = "", badge = "";
-      if (e.kind === "zip") {
-        if (!z) badge = `<span class="badge b-bad">ZIP unreadable</span>`;
-        else {
-          badge = z.dcp ? `<span class="badge b-dcp">ZIP \u00b7 DCP</span>` : `<span class="badge b-mut">ZIP</span>`;
-          sub = z.dcp && z.titles.length ? z.titles.join(" \u00b7 ") : `${z.files} file(s), ${human(z.size)} unpacked`;
-          if (z.encrypted) badge += ` <span class="badge b-bad">password</span>`;
-        }
-      } else if (e.kind === "checksum") badge = `<span class="badge b-ok">checksums</span>`;
-      html += `<div class="row ${isSel ? "sel" : ""}" data-name="${esc(e.name)}"><span class="ico">${ICO[e.kind] || ICO.file}</span>
-        <div class="name"><div>${esc(e.name)}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>
-        ${badge}<span class="sub">${human(e.size)}</span></div>`;
+function entryMeta(e) {
+  let sub = "", badge = "";
+  if (e.type === "dir") {
+    if (e.dcp) { sub = e.titles.join(" · ") || "untitled"; badge = `<span class="badge b-dcp">DCP ${esc(e.standard)}</span>`; }
+  } else if (e.kind === "zip") {
+    const z = e.zip;
+    if (!z) badge = `<span class="badge b-bad">ZIP unreadable</span>`;
+    else {
+      badge = z.dcp ? `<span class="badge b-dcp">ZIP · DCP</span>` : `<span class="badge b-mut">ZIP</span>`;
+      sub = z.dcp && z.titles.length ? z.titles.join(" · ") : `${z.files} file(s), ${human(z.size)} unpacked`;
+      if (z.encrypted) badge += ` <span class="badge b-bad">password</span>`;
+    }
+  } else if (e.kind === "checksum") badge = `<span class="badge b-ok">checksums</span>`;
+  return { sub, badge };
+}
+
+function renderPane(p) {
+  const el = $("#" + p.id), L = p.listing, isFrom = p.id === "from";
+  const parts = p.path ? p.path.split("/") : [];
+  let crumbs = `<a data-p="">${p.root === "dest" ? "NAS" : "Drives"}</a>`;
+  parts.forEach((x, i) => {
+    const last = i === parts.length - 1;
+    crumbs += ` / ${last ? `<span class="cur">${esc(x)}</span>` : `<a data-p="${esc(parts.slice(0, i + 1).join("/"))}">${esc(x)}</a>`}`;
+  });
+  if (parts.length) crumbs = `<a data-p="${esc(parts.slice(0, -1).join("/"))}" title="Up one level">&#8593;</a>&nbsp; ` + crumbs;
+
+  let body = "";
+  if (!L) body = `<div class="empty">${esc(p.error || "Loading...")}</div>`;
+  else {
+    if (L.here_is_dcp && isFrom) {
+      const on = p.sel.has(".");
+      body += `<div class="banner"><span>${ICO.dcp}</span><span class="t">This folder is a DCP: <b>${esc(L.here.titles.join(" · ") || "untitled")}</b></span>
+        <button class="btn small ${on ? "" : "primary"}" data-selhere="1">${on ? "Selected ✓" : "Select this DCP"}</button></div>`;
+    }
+    const items = isFrom ? L.entries : L.entries;
+    if (isFrom && items.length) {
+      const selectable = items.length;
+      const n = [...p.sel].filter(x => x !== ".").length;
+      body += `<div class="row headrow"><input type="checkbox" data-all="1" ${n && n === selectable ? "checked" : ""} title="Select all"><span class="name">${n ? `${n} of ${selectable} selected` : "Select all"}</span></div>`;
+    }
+    for (const e of items) {
+      const { sub, badge } = entryMeta(e);
+      const isDir = e.type === "dir";
+      if (isFrom) {
+        const on = p.sel.has(e.name);
+        body += `<div class="row ${on ? "sel" : ""}" data-name="${esc(e.name)}" ${isDir ? 'data-dir="1"' : ""}>
+          <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+          <span class="ico">${entryIcon(e, p)}</span>
+          <div class="name"><div class="t ${isDir ? "link" : ""}" ${isDir ? 'data-open="1" title="Open folder"' : ""}>${esc(e.name)}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>
+          ${badge}${isDir ? `<span class="chev" data-open="1" title="Open folder">&#8250;</span>` : `<span class="sz">${human(e.size)}</span>`}</div>`;
+      } else {
+        body += isDir
+          ? `<div class="row" data-name="${esc(e.name)}" data-dir="1" data-open="1"><span class="ico">${entryIcon(e, p)}</span>
+              <div class="name"><div class="t">${esc(e.name)}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ""}</div>${badge}<span class="chev">&#8250;</span></div>`
+          : `<div class="row dim"><span class="ico">${entryIcon(e, p)}</span><div class="name"><div class="t">${esc(e.name)}</div></div><span class="sz">${human(e.size)}</span></div>`;
+      }
+    }
+    if (!items.length && !L.here_is_dcp) {
+      body += p.root === "source" && !p.path
+        ? `<div class="empty">No drives found. Plug in a drive and press Refresh.<br><a href="/api/diagnostics" target="_blank">Drive not showing? Open diagnostics</a></div>`
+        : `<div class="empty">Empty folder</div>`;
     }
   }
-  $("#list").innerHTML = html;
-}
 
-function openDir(name) {
-  const p = state.path[state.root];
-  state.path[state.root] = p ? `${p}/${name}` : name;
-  load();
-}
-$("#list").addEventListener("click", ev => {
-  const row = ev.target.closest(".row"); if (!row) return;
-  // drives at the top level and the Open button go straight into the folder
-  if (ev.target.closest("[data-open]") || (state.root === "source" && !state.path.source && row.dataset.dir)) {
-    openDir(row.dataset.name); return;
-  }
-  state.sel = row.dataset.here ? "." : row.dataset.name;
-  // toggle the class instead of re-rendering, so double-click still hits the same element
-  document.querySelectorAll("#list .row.sel").forEach(r => r.classList.remove("sel"));
-  row.classList.add("sel");
-  renderAction();
-});
-$("#list").addEventListener("dblclick", ev => {
-  const row = ev.target.closest(".row"); if (!row || !row.dataset.dir || ev.target.closest("[data-open]")) return;
-  openDir(row.dataset.name);
-});
-$("#crumbs").addEventListener("click", ev => {
-  const a = ev.target.closest("a"); if (!a) return;
-  state.path[state.root] = a.dataset.p; load();
-});
-document.querySelectorAll(".tab").forEach(t => t.onclick = () => {
-  document.querySelectorAll(".tab").forEach(x => x.classList.toggle("active", x === t));
-  state.root = t.dataset.root; load();
-});
-
-function selPath() {
-  const p = state.path[state.root];
-  if (state.sel === ".") return p;
-  return p ? `${p}/${state.sel}` : state.sel;
-}
-
-async function renderAction() {
-  const box = $("#action");
-  const L = state.listing;
-  if (!state.sel || !L) { box.hidden = true; return; }
-  box.hidden = false;
-  const entry = state.sel === "." ? { name: (L.path.split("/").pop() || "drive"), type: "dir", dcp: true, titles: L.here.titles, standard: L.here.standard }
-                                  : L.entries.find(e => e.name === state.sel);
-  if (!entry) { box.hidden = true; return; }
-  const path = selPath();
-  const isTopDrive = state.root === "source" && !L.path && state.sel !== ".";
-  const title = entry.dcp && entry.titles.length ? entry.titles[0] : entry.name;
-  let defaultName = entry.name;
-  if (state.sel === "." && !L.path.includes("/") && entry.titles.length) defaultName = entry.titles[0];
-
-  let html = `<div class="title">${esc(title)}</div>
-    <div class="meta">${entry.dcp ? `DCP (${esc(entry.standard)}) · ` : ""}${esc(state.root === "source" ? "USB" : "NAS")}:/${esc(path)} · <span id="selSize">size…</span></div>`;
-
-  const isZip = entry.type === "file" && entry.kind === "zip" && entry.zip;
-  const zipName = isZip ? (entry.zip.top_folder || entry.name.replace(/\.zip$/i, "")) : "";
-  if (state.root === "source") {
-    html += `
-      <div class="field"><label>Copy into</label><div class="sub">NAS:/${esc(state.destFolder || "")}
-        <span style="color:var(--muted)">(to change: open a folder in the NAS tab, click &ldquo;Copy drive files here&rdquo;)</span></div></div>
-      ${isZip ? `<div class="field"><label>Zip</label><div class="chkrow">
-          <label class="chk"><input type="radio" name="zipMode" value="extract" checked> extract onto the NAS</label>
-          <label class="chk"><input type="radio" name="zipMode" value="copy"> keep as .zip</label></div></div>` : ""}
-      <div class="field"><label>${entry.type === "file" && !isZip ? "File name" : "Folder name"}</label><input type="text" id="destName" value="${esc(isZip ? zipName : defaultName)}"></div>
-      <div class="buttons">
-        <button class="btn primary" id="goCopy">${isZip ? "Extract + verify" : entry.dcp ? "Ingest + verify" : "Copy + verify"}</button>
-        <button class="btn" id="goVerify">Verify on drive only</button>
-        <label class="chk"><input type="checkbox" id="overwrite"> overwrite if exists</label>
-      </div>`;
-    if (isTopDrive) html += `<div class="hint" style="padding:8px 0 0">This copies the whole drive. Click <b>Open folder</b> to pick a single DCP or file.</div>`;
-    if (isZip && entry.zip.encrypted) html += `<div class="hint" style="padding:8px 0 0">Password-protected zip: it can be copied as .zip, but not extracted here.</div>`;
+  let foot = "";
+  if (isFrom) {
+    const n = p.sel.size;
+    foot = n ? `<b>${n} selected</b> <span id="selSize"></span> <span style="margin-left:auto"><button class="btn small ghost" data-clear="1">Clear selection</button></span>`
+             : `Tick DCPs, folders or files to copy. Click a folder's name to open it.`;
   } else {
-    html += `
-      <div class="field"><label>Copy to drive</label><div class="sub">${state.driveTarget ? "Drive:/" + esc(state.driveTarget) : "<span style='color:var(--muted)'>not set - open a drive folder in the USB drives tab and click \u201cCopy NAS files here\u201d</span>"}</div></div>
-      <div class="field"><label>${entry.type === "file" ? "File name" : "Folder name"}</label><input type="text" id="destName" value="${esc(entry.name)}"></div>
-      <div class="buttons">
-        <button class="btn primary" id="goToDrive" ${state.driveTarget ? "" : "disabled"}>Copy to drive + verify</button>
-        <button class="btn" id="goVerify">Verify on NAS</button>
-        <label class="chk"><input type="checkbox" id="overwrite"> overwrite if exists</label>
-      </div>
-      <div class="hint" style="padding:8px 0 0">Verify checks DCPs against their PKL, files against any .md5 / .sha1 / .sha256 / .mhl checksum files, and tests zip files.</div>`;
+    foot = (p.root === "source" && !p.path) ? `Open a drive to copy onto it`
+         : `Copy into: <b>${esc(locName(p.root, p.path))}</b>`;
   }
-  if (entry.type === "dir" && state.sel !== ".") {
-    html = html.replace('<div class="buttons">', `<div class="buttons"><button class="btn" id="goOpen">Open folder \u203a</button>`);
-  }
-  html += `<div class="err" id="actErr"></div>`;
-  box.innerHTML = html;
 
-  const go = async body => {
-    $("#actErr").textContent = "";
-    try { await api("/api/jobs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); pollSoon(); }
-    catch (e) { $("#actErr").textContent = e.message; }
-  };
-  const c = $("#goCopy");
-  const mode = () => { const r = document.querySelector("input[name=zipMode]:checked"); return r ? r.value : "copy"; };
-  document.querySelectorAll("input[name=zipMode]").forEach(r => r.onchange = () => {
-    $("#destName").value = mode() === "extract" ? zipName : entry.name;
-    $("#goCopy").textContent = mode() === "extract" ? "Extract + verify" : "Copy + verify";
-  });
-  if (c) c.onclick = () => go({ kind: isZip && mode() === "extract" ? "extract" : "copy", root: "source", path, dest_folder: state.destFolder, dest_name: $("#destName").value, overwrite: $("#overwrite").checked });
-  const go2 = $("#goOpen");
-  if (go2) go2.onclick = () => openDir(entry.name);
-  const td = $("#goToDrive");
-  if (td) td.onclick = () => go({ kind: "copy", root: "dest", path, target: "source", dest_folder: state.driveTarget, dest_name: $("#destName").value, overwrite: $("#overwrite").checked });
-  const v = $("#goVerify");
-  if (v) v.onclick = () => go({ kind: "verify", root: state.root, path });
-
-  try { const s = await api(`/api/size?root=${state.root}&path=${encodeURIComponent(path)}`); const el = $("#selSize"); if (el && selPath() === path) el.textContent = human(s.size); } catch {}
+  el.innerHTML = `
+    <div class="phead"><span class="plabel">${p.label}</span>
+      <div class="seg"><button data-root="source" class="${p.root === "source" ? "on" : ""}">Drives</button><button data-root="dest" class="${p.root === "dest" ? "on" : ""}">NAS</button></div>
+      <div class="tools">${!isFrom && !(p.root === "source" && !p.path) ? `<button class="btn small" data-mkdir="1">+ New folder</button>` : ""}<button class="btn small" data-refresh="1" title="Refresh">&#8635;</button></div>
+    </div>
+    <div class="crumbs">${crumbs}</div>
+    <div class="list">${body}</div>
+    <div class="pfoot">${foot}</div>`;
+  if (isFrom) updateSelSize();
 }
 
-// ------------------------------------------------------------------ jobs
-let pollTimer = null;
-function pollSoon() { clearTimeout(pollTimer); pollTimer = setTimeout(poll, 200); }
+function selectedPaths() {
+  const p = panes.from;
+  return [...p.sel].map(n => n === "." ? p.path : (p.path ? `${p.path}/${n}` : n));
+}
+
+async function updateSelSize() {
+  const p = panes.from, paths = selectedPaths();
+  if (!paths.length) return;
+  let total = 0, pending = false;
+  const sizes = await Promise.all(paths.map(async path => {
+    const key = p.root + ":" + path;
+    if (sizeCache.has(key)) return sizeCache.get(key);
+    const e = p.listing && p.listing.entries.find(x => (p.path ? `${p.path}/${x.name}` : x.name) === path);
+    if (e && e.type === "file") { sizeCache.set(key, e.size); return e.size; }
+    try { const s = (await api(`/api/size?root=${p.root}&path=${encodeURIComponent(path)}`)).size; sizeCache.set(key, s); return s; }
+    catch { pending = true; return 0; }
+  }));
+  total = sizes.reduce((a, b) => a + b, 0);
+  const el = $("#selSize");
+  if (el && JSON.stringify(paths) === JSON.stringify(selectedPaths())) el.textContent = `· ${human(total)}${pending ? "+" : ""}`;
+  const w = $("#actTotal"); if (w) w.textContent = ` · ${human(total)}`;
+}
+
+function bindPane(p) {
+  const el = $("#" + p.id);
+  el.addEventListener("click", ev => {
+    const t = ev.target;
+    if (t.closest(".seg button")) {
+      const r = t.closest(".seg button").dataset.root;
+      if (r !== p.root) { p.root = r; p.path = ""; loadPane(p); }
+      return;
+    }
+    if (t.closest("[data-refresh]")) { sizeCache.clear(); loadPane(p, true); return; }
+    if (t.closest("[data-mkdir]")) { newFolder(p); return; }
+    if (t.closest("[data-clear]")) { p.sel.clear(); renderPane(p); renderAction(); return; }
+    if (t.closest("[data-selhere]")) { p.sel.has(".") ? p.sel.delete(".") : p.sel.add("."); renderPane(p); renderAction(); return; }
+    const a = t.closest(".crumbs a");
+    if (a) { p.path = a.dataset.p; loadPane(p); return; }
+    if (t.closest("[data-all]")) {
+      const all = p.listing.entries.map(e => e.name);
+      const every = all.every(n => p.sel.has(n));
+      all.forEach(n => every ? p.sel.delete(n) : p.sel.add(n));
+      renderPane(p); renderAction(); return;
+    }
+    const row = t.closest(".row[data-name]");
+    if (!row) return;
+    const name = row.dataset.name;
+    const openIt = row.dataset.dir && (p.id === "to" || t.closest("[data-open]") || (p.root === "source" && !p.path && !t.closest("input")));
+    if (openIt) { p.path = p.path ? `${p.path}/${name}` : name; loadPane(p); return; }
+    if (p.id === "from") {
+      p.sel.has(name) ? p.sel.delete(name) : p.sel.add(name);
+      row.classList.toggle("sel", p.sel.has(name));
+      row.querySelector("input").checked = p.sel.has(name);
+      renderPane(p); renderAction();
+    }
+  });
+}
+
+async function newFolder(p) {
+  const name = prompt(`New folder in ${locName(p.root, p.path)}:`);
+  if (!name || !name.trim()) return;
+  try {
+    const r = await post("/api/mkdir", { root: p.root, path: p.path, name: name.trim() });
+    p.path = r.path; loadPane(p);
+  } catch (e) { alert(e.message); }
+}
+
+$("#swap").onclick = () => {
+  const f = panes.from, t = panes.to;
+  [f.root, t.root] = [t.root, f.root];
+  [f.path, t.path] = [t.path, f.path];
+  loadPane(f); loadPane(t);
+};
+
+// =================================================================== action bar
+function renderAction() {
+  const f = panes.from, t = panes.to;
+  const paths = selectedPaths();
+  const L = f.listing;
+  const entries = L ? [...f.sel].map(n => n === "." ? { type: "dir", dcp: true } : L.entries.find(e => e.name === n)).filter(Boolean) : [];
+  const nDcp = entries.filter(e => e.dcp).length;
+  const nZip = entries.filter(e => e.kind === "zip").length;
+  const nZipDcp = entries.filter(e => e.kind === "zip" && e.zip && e.zip.dcp).length;
+  const nOther = entries.length - nDcp - nZip;
+  const targetOk = !(t.root === "source" && !t.path);
+
+  if (!paths.length) {
+    $("#actWhat").textContent = "Tick items on the left";
+    $("#actWhere").textContent = targetOk ? `They will be copied into ${locName(t.root, t.path)}` : "Then open a drive on the right to copy onto";
+  } else {
+    const parts = [];
+    if (nDcp) parts.push(`${nDcp} DCP${nDcp > 1 ? "s" : ""}`);
+    if (nZip) parts.push(`${nZip} zip${nZip > 1 ? "s" : ""}${nZipDcp ? ` (${nZipDcp} with DCP)` : ""}`);
+    if (nOther) parts.push(`${nOther} other`);
+    $("#actWhat").innerHTML = `${paths.length} item${paths.length > 1 ? "s" : ""}: ${esc(parts.join(", "))}<span id="actTotal"></span>`;
+    $("#actWhere").textContent = `${locName(f.root, f.path)}  →  ${targetOk ? locName(t.root, t.path) : "(open a drive on the right)"}` + (paths.length > 1 ? "  ·  each item becomes its own job" : "");
+    updateSelSize();
+  }
+  $("#zipOpt").hidden = !nZip;
+  $("#btnCopy").disabled = !paths.length || !targetOk;
+  $("#btnVerify").disabled = !paths.length;
+  $("#btnCopy").innerHTML = paths.length > 1 ? `Copy ${paths.length} items + verify &rarr;` : `Copy + verify &rarr;`;
+}
+
+function showMsg(html, cls) {
+  const m = $("#actMsg"); m.hidden = false; m.className = "msg " + cls; m.innerHTML = html;
+  clearTimeout(showMsg.t); if (cls === "ok") showMsg.t = setTimeout(() => m.hidden = true, 6000);
+}
+
+async function submit(action) {
+  const f = panes.from, t = panes.to;
+  const body = { action, root: f.root, paths: selectedPaths(), target: t.root, dest_folder: t.path,
+                 zip_mode: $("#zipMode").value, overwrite: $("#overwrite").checked };
+  $("#btnCopy").disabled = $("#btnVerify").disabled = true;
+  try {
+    const r = await post("/api/batch", body);
+    if (r.created.length) { f.sel.clear(); renderPane(f); lastActive += r.created.length; }
+    let html = r.created.length ? `Added ${r.created.length} job${r.created.length > 1 ? "s" : ""} to the queue.` : "";
+    if (r.errors.length) html += `${html ? "<br>" : ""}Not added:<br>` + r.errors.map(e => `• ${esc(e.path.split("/").pop() || e.path)}: ${esc(e.error)}`).join("<br>");
+    showMsg(html, r.errors.length ? "err" : "ok");
+    pollSoon();
+  } catch (e) { showMsg(esc(e.message), "err"); }
+  renderAction();
+}
+$("#btnCopy").onclick = () => submit("copy");
+$("#btnVerify").onclick = () => submit("verify");
+
+// =================================================================== queue
+let pollTimer = null, lastActive = 0;
+const openJobs = new Set();
+function pollSoon() { clearTimeout(pollTimer); pollTimer = setTimeout(poll, 150); }
 
 const STATUS = {
-  queued: ["Queued", "b-mut"], running: ["Running", "b-run"], passed: ["Passed", "b-ok"],
+  queued: ["Waiting", "b-mut"], running: ["Running", "b-run"], passed: ["Passed", "b-ok"],
   failed: ["Failed", "b-bad"], error: ["Error", "b-bad"], cancelled: ["Cancelled", "b-mut"],
 };
+const KIND = { copy: "Copy", extract: "Extract", verify: "Verify" };
 
 async function poll() {
   let jobs = [];
   try { jobs = await api("/api/jobs"); } catch { pollTimer = setTimeout(poll, 5000); return; }
-  await renderJobs(jobs);
-  const active = jobs.some(j => j.status === "running" || j.status === "queued");
-  pollTimer = setTimeout(poll, active ? 1000 : 5000);
+  if (route() === "t") await renderJobs(jobs);
+  const nActive = jobs.filter(j => j.status === "running" || j.status === "queued").length;
+  const active = nActive > 0;
+  if (nActive < lastActive && route() === "t") { sizeCache.clear(); loadPane(panes.to, true); loadPane(panes.from, true); }
+  lastActive = nActive;
+  pollTimer = setTimeout(poll, active ? 1000 : 4000);
   if (!active) refreshSpace();
+}
+
+function filesTable(d) {
+  let h = `<div class="files"><table><tr><th></th><th>File</th><th>Size</th><th>Result</th></tr>${d.files.map(f =>
+    `<tr><td>${f.status === "ok" ? '<span class="badge b-ok">OK</span>' : f.status === "error" ? '<span class="badge b-bad">BAD</span>' : f.status === "unchecked" ? '<span class="badge b-mut">n/a</span>' : '<span class="badge b-mut">…</span>'}</td>
+     <td class="n">${esc(f.path)}</td><td class="s">${human(f.size)}</td><td>${esc(f.note)}</td></tr>`).join("")}</table></div>`;
+  if (d.messages && d.messages.length) h += `<div class="msgs">${d.messages.map(m => "• " + esc(m)).join("<br>")}</div>`;
+  return h;
 }
 
 async function renderJobs(jobs) {
   const box = $("#jobs");
-  if (!jobs.length) { box.innerHTML = '<div class="empty">No jobs yet. Pick a DCP or file on the left.</div>'; return; }
+  const active = jobs.filter(j => j.status === "running" || j.status === "queued").length;
+  const ok = jobs.filter(j => j.status === "passed").length;
+  const bad = jobs.filter(j => ["failed", "error"].includes(j.status)).length;
+  $("#qCounts").textContent = jobs.length ? [active && `${active} active`, ok && `${ok} passed`, bad && `${bad} with problems`].filter(Boolean).join(" · ") : "";
+  $("#qCancel").disabled = !jobs.some(j => j.status === "queued");
+  $("#qClearOk").disabled = !ok;
+  $("#qClearAll").disabled = !jobs.some(j => !["running", "queued"].includes(j.status));
+  if (!jobs.length) { box.innerHTML = '<div class="empty">Nothing in the queue. Finished jobs stay in History.</div>'; return; }
+
+  // running first, then waiting in order, then finished newest first
+  const order = { running: 0, queued: 1 };
+  jobs = [...jobs].sort((a, b) => (order[a.status] ?? 2) - (order[b.status] ?? 2) || (a.status === "queued" ? a.created - b.created : b.created - a.created));
   const details = {};
-  for (const id of state.open) { try { details[id] = await api(`/api/jobs/${id}`); } catch {} }
+  for (const id of openJobs) { try { details[id] = await api(`/api/jobs/${id}`); } catch { openJobs.delete(id); } }
   box.innerHTML = jobs.map(j => {
     const [label, cls] = STATUS[j.status] || [j.status, "b-mut"];
-    const titles = j.package && j.package.titles && j.package.titles.length ? j.package.titles.join(" · ") : j.source.split("/").pop();
     const pct = j.bytes_total ? Math.min(100, 100 * j.bytes_done / j.bytes_total) : 0;
+    const done = !["running", "queued"].includes(j.status);
     let body = "";
     if (j.status === "running") {
       const left = j.speed > 0 ? (j.bytes_total - j.bytes_done) / j.speed : null;
-      body = `<div class="bar ${j.phase === "verifying" ? "verifying" : ""}"><div style="width:${pct.toFixed(1)}%"></div></div>
-        <div class="stats"><span>${esc(j.phase)} \u00b7 ${pct.toFixed(1)}% overall</span><span>${human(j.speed)}/s</span>
+      body = `<div class="bar ${j.phase === "verifying" ? "verifying" : j.phase === "testing zip" ? "testing" : ""}"><div style="width:${pct.toFixed(1)}%"></div></div>
+        <div class="stats"><span>${esc(j.phase)} · ${pct.toFixed(1)}% overall</span><span>${human(j.speed)}/s</span>
         ${left != null ? `<span>~${dur(left)} left</span>` : ""}<span style="word-break:break-all">${esc(j.current_file)}</span></div>`;
     } else if (j.summary) {
       body = `<div class="summary ${j.status === "passed" ? "ok" : (j.status === "cancelled" ? "" : "bad")}">${esc(j.summary)}</div>`;
     }
-    const d = details[j.id];
-    let files = "";
-    if (d) {
-      files = `<div class="files"><table><tr><th></th><th>File</th><th>Size</th><th>Result</th></tr>${d.files.map(f =>
-        `<tr><td>${f.status === "ok" ? '<span class="badge b-ok">OK</span>' : f.status === "error" ? '<span class="badge b-bad">BAD</span>' : f.status === "unchecked" ? '<span class="badge b-mut">n/a</span>' : '<span class="badge b-mut">…</span>'}</td>
-         <td class="n">${esc(f.path)}</td><td>${human(f.size)}</td><td>${esc(f.note)}</td></tr>`).join("")}</table></div>`;
-      if (d.messages && d.messages.length) files += `<div class="msgs">${d.messages.map(m => "• " + esc(m)).join("<br>")}</div>`;
-    }
-    const done = !["running", "queued"].includes(j.status);
     return `<div class="job" data-id="${esc(j.id)}">
-      <div class="top"><div class="jt">${({copy: "Copy", extract: "Extract", verify: "Verify"})[j.kind]}: ${esc(titles)}</div><span class="badge ${cls}">${label}</span></div>
-      <div class="path">${esc(j.source)}${j.dest ? " \u2192 " + esc(j.dest) : ""}</div>
+      <div class="top"><div class="jt"><span class="kind">${KIND[j.kind] || j.kind}:</span> ${esc(j.title)}</div>
+        <span class="badge ${cls}">${label}</span>${done ? `<button class="x" data-act="dismiss" title="Remove from queue (stays in History)">&#10005;</button>` : ""}</div>
+      <div class="path">${esc(j.source)}${j.dest ? " → " + esc(j.dest) : ""}</div>
       ${body}
       <div class="jb">
         ${!done ? `<button class="btn small" data-act="cancel">Cancel</button>` : ""}
-        <button class="btn small" data-act="files">${state.open.has(j.id) ? "Hide files" : "Files"}</button>
-        ${done ? `<a class="btn small" href="/api/jobs/${esc(j.id)}/report" target="_blank" style="text-decoration:none">Report</a>` : ""}
-      </div>${files}</div>`;
+        ${j.status !== "queued" ? `<button class="btn small" data-act="files">${openJobs.has(j.id) ? "Hide files" : "Files"}</button>` : ""}
+        ${done && j.status !== "cancelled" ? `<a class="btn small" href="/api/jobs/${esc(j.id)}/report" target="_blank">Report</a>` : ""}
+      </div>${details[j.id] ? filesTable(details[j.id]) : ""}</div>`;
   }).join("");
 }
 
 $("#jobs").addEventListener("click", async ev => {
-  const b = ev.target.closest("button[data-act]"); if (!b) return;
+  const b = ev.target.closest("[data-act]"); if (!b) return;
   const id = b.closest(".job").dataset.id;
-  if (b.dataset.act === "cancel") {
-    if (!confirm("Cancel this job? A partly copied folder stays on the NAS.")) return;
-    try { await api(`/api/jobs/${id}/cancel`, { method: "POST" }); } catch (e) { alert(e.message); }
-  } else if (b.dataset.act === "files") {
-    state.open.has(id) ? state.open.delete(id) : state.open.add(id);
-  }
+  try {
+    if (b.dataset.act === "cancel") {
+      if (!confirm("Cancel this job? Files already copied stay at the destination.")) return;
+      await post(`/api/jobs/${id}/cancel`);
+    } else if (b.dataset.act === "dismiss") {
+      await post(`/api/jobs/${id}/dismiss`); openJobs.delete(id);
+    } else if (b.dataset.act === "files") {
+      openJobs.has(id) ? openJobs.delete(id) : openJobs.add(id);
+    }
+  } catch (e) { alert(e.message); }
   pollSoon();
 });
+$("#qClearOk").onclick = async () => { await post("/api/queue/clear", { statuses: ["passed"] }); pollSoon(); };
+$("#qClearAll").onclick = async () => { await post("/api/queue/clear", { statuses: ["passed", "failed", "error", "cancelled"] }); pollSoon(); };
+$("#qCancel").onclick = async () => { if (confirm("Cancel all jobs that are still waiting? The running job continues.")) { await post("/api/queue/cancel-queued"); pollSoon(); } };
 
 async function refreshSpace() {
   try {
@@ -377,7 +563,75 @@ async function refreshSpace() {
   } catch {}
 }
 
-load(); poll(); refreshSpace();
+// =================================================================== history
+const hist = { offset: 0, items: [], total: 0, open: new Set() };
+let hTimer = null;
+
+function hParams() {
+  return new URLSearchParams({ q: $("#hQ").value.trim(), status: $("#hStatus").value, kind: $("#hKind").value });
+}
+
+async function loadHistory(append = false) {
+  if (!append) { hist.offset = 0; hist.items = []; }
+  const p = hParams(); p.set("limit", 100); p.set("offset", hist.offset);
+  try {
+    const r = await api(`/api/history?${p}`);
+    hist.items = hist.items.concat(r.items); hist.total = r.total; hist.offset = hist.items.length;
+    const s = r.stats || {};
+    $("#hStats").innerHTML = [["passed", "b-ok"], ["failed", "b-bad"], ["error", "b-bad"], ["cancelled", "b-mut"]]
+      .filter(([k]) => s[k]).map(([k, c]) => `<span class="badge ${c}">${s[k]} ${k}</span>`).join("");
+  } catch (e) { $("#hBody").innerHTML = `<tr><td colspan="6" class="empty">${esc(e.message)}</td></tr>`; return; }
+  $("#hCsv").href = `/api/history.csv?${hParams()}`;
+  renderHistory();
+}
+
+async function renderHistory() {
+  if (!hist.items.length) { $("#hBody").innerHTML = `<tr><td colspan="6"><div class="empty">No transfers found.</div></td></tr>`; $("#hMore").hidden = true; return; }
+  const details = {};
+  for (const id of hist.open) { try { details[id] = await api(`/api/jobs/${id}`); } catch {} }
+  $("#hBody").innerHTML = hist.items.map(r => {
+    const [label, cls] = STATUS[r.status] || [r.status, "b-mut"];
+    const d = details[r.id];
+    const took = r.finished && r.started ? dur(r.finished - r.started) : "";
+    return `<tr class="r" data-id="${esc(r.id)}">
+        <td class="nw">${fmtDate(r.created)}</td>
+        <td class="title">${esc(r.title)}<div class="p">${KIND[r.kind] || r.kind}${r.file_count ? ` · ${r.file_count} file(s)` : ""}</div></td>
+        <td><div class="p">${esc(r.source)}${r.dest ? "<br>→ " + esc(r.dest) : ""}</div></td>
+        <td class="nw">${r.size ? human(r.size) : ""}</td>
+        <td class="nw">${took}</td>
+        <td><span class="badge ${cls}">${label}</span>${r.error_count ? `<div class="p">${r.error_count} bad file(s)</div>` : ""}</td>
+      </tr>${d ? `<tr class="det"><td colspan="6"><div class="summary ${r.status === "passed" ? "ok" : r.status === "cancelled" ? "" : "bad"}">${esc(d.summary)}</div>
+        ${d.files.length ? filesTable(d) : (d.messages.length ? `<div class="msgs">${d.messages.map(m => "• " + esc(m)).join("<br>")}</div>` : "")}
+        <div class="jb">${r.status !== "cancelled" ? `<a class="btn small" href="/api/jobs/${esc(r.id)}/report" target="_blank">Open report</a>` : ""}</div></td></tr>` : ""}`;
+  }).join("");
+  $("#hMore").hidden = hist.items.length >= hist.total;
+  $("#hMoreBtn").textContent = `Load more (${hist.total - hist.items.length} older)`;
+}
+
+$("#hBody").addEventListener("click", ev => {
+  if (ev.target.closest("a")) return;
+  const tr = ev.target.closest("tr.r"); if (!tr) return;
+  const id = tr.dataset.id;
+  hist.open.has(id) ? hist.open.delete(id) : hist.open.add(id);
+  renderHistory();
+});
+$("#hQ").addEventListener("input", () => { clearTimeout(hTimer); hTimer = setTimeout(() => loadHistory(), 300); });
+$("#hStatus").onchange = $("#hKind").onchange = () => loadHistory();
+$("#hMoreBtn").onclick = () => loadHistory(true);
+
+// =================================================================== routing
+function route() { return location.hash.startsWith("#/history") ? "h" : "t"; }
+function applyRoute() {
+  const r = route();
+  $("#pageT").hidden = r !== "t"; $("#pageH").hidden = r !== "h";
+  $("#navT").classList.toggle("active", r === "t"); $("#navH").classList.toggle("active", r === "h");
+  if (r === "h") loadHistory(); else pollSoon();
+}
+window.addEventListener("hashchange", applyRoute);
+
+bindPane(panes.from); bindPane(panes.to);
+loadPane(panes.from); loadPane(panes.to);
+applyRoute(); poll(); refreshSpace();
 </script>
 </body>
 </html>

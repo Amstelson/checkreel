@@ -20,6 +20,7 @@ import json
 import os
 import queue
 import shutil
+import sqlite3
 import threading
 import time
 import uuid
@@ -101,7 +102,16 @@ class Job:
     files: list[FileResult] = field(default_factory=list)
     messages: list[str] = field(default_factory=list)
     summary: str = ""
+    dismissed: bool = False      # hidden from the queue, still in history
     cancel_requested: bool = False
+
+    def title(self) -> str:
+        if self.package and self.package.get("titles"):
+            return " \u00b7 ".join(self.package["titles"][:3])
+        return self.source.rstrip("/").rsplit("/", 1)[-1]
+
+    def size(self) -> int:
+        return sum(f.size for f in self.files)
 
     def public(self, with_files: bool = False) -> dict:
         d = asdict(self)
@@ -111,7 +121,33 @@ class Job:
             d.pop("files", None)
             d["file_count"] = len(self.files)
             d["error_count"] = sum(1 for f in self.files if f.status == "error")
+        d["title"] = self.title()
+        d["size"] = self.size()
         return d
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    created REAL, started REAL, finished REAL,
+    kind TEXT, status TEXT, source TEXT, dest TEXT, title TEXT,
+    size INTEGER, file_count INTEGER, error_count INTEGER,
+    summary TEXT, dismissed INTEGER DEFAULT 0,
+    data TEXT
+);
+CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created);
+"""
+SUMMARY_COLS = ("id", "created", "started", "finished", "kind", "status", "source", "dest", "title",
+                "size", "file_count", "error_count", "summary", "dismissed")
+ACTIVE = ("queued", "running")
+
+
+def _job_from_dict(d: dict) -> Job:
+    d = dict(d)
+    d["files"] = [FileResult(**{k: v for k, v in x.items() if k in FileResult.__dataclass_fields__})
+                  for x in d.get("files", [])]
+    d.setdefault("source_abs", "")
+    return Job(**{k: v for k, v in d.items() if k in Job.__dataclass_fields__ and k != "cancel_requested"})
 
 
 class Engine:
@@ -119,64 +155,138 @@ class Engine:
         self.config_dir = config_dir
         self.reports_dir = os.path.join(config_dir, "reports")
         os.makedirs(self.reports_dir, exist_ok=True)
-        self.history_path = os.path.join(config_dir, "history.json")
-        self.lock = threading.Lock()
-        self.jobs: dict[str, Job] = {}
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(os.path.join(config_dir, "checkreel.db"), check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+        self.jobs: dict[str, Job] = {}       # jobs shown in the queue (not dismissed)
         self.order: list[str] = []
         self.q: queue.Queue[str] = queue.Queue()
-        self._load_history()
+        self._migrate_json()
+        self._load_queue()
         threading.Thread(target=self._worker, daemon=True).start()
 
-    # ---------------------------------------------------------------- history
-    def _load_history(self):
+    # ------------------------------------------------------------- storage
+    def _store(self, job: Job):
+        d = asdict(job)
+        d.pop("cancel_requested", None)
+        row = (job.id, job.created, job.started, job.finished, job.kind, job.status, job.source, job.dest,
+               job.title(), job.size(), len(job.files), sum(1 for f in job.files if f.status == "error"),
+               job.summary, int(job.dismissed), json.dumps(d))
+        with self.lock:
+            self.db.execute(f"INSERT OR REPLACE INTO jobs ({','.join(SUMMARY_COLS)}, data) "
+                            f"VALUES ({','.join('?' * (len(SUMMARY_COLS) + 1))})", row)
+            self.db.commit()
+
+    def _migrate_json(self):
+        """Import the old history.json once."""
+        path = os.path.join(self.config_dir, "history.json")
+        if not os.path.isfile(path):
+            return
         try:
-            with open(self.history_path) as f:
+            with open(path) as f:
                 for d in json.load(f):
-                    d["files"] = [FileResult(**{k: v for k, v in x.items() if k in FileResult.__dataclass_fields__})
-                                  for x in d.get("files", [])]
-                    d.setdefault("source_abs", "")
-                    job = Job(**{k: v for k, v in d.items() if k in Job.__dataclass_fields__})
-                    self.jobs[job.id] = job
-                    self.order.append(job.id)
+                    self._store(_job_from_dict(d))
+            os.replace(path, path + ".migrated")
         except (OSError, ValueError, TypeError):
             pass
 
-    def _save_history(self):
-        done = [self.jobs[i] for i in self.order if self.jobs[i].status not in ("queued", "running")][-200:]
-        data = []
-        for j in done:
-            d = asdict(j)
-            d.pop("cancel_requested", None)
-            data.append(d)
-        tmp = self.history_path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(data, f)
-        os.replace(tmp, self.history_path)
+    def _load_queue(self):
+        with self.lock:
+            # jobs that were queued/running when the container stopped
+            for r in self.db.execute("SELECT data FROM jobs WHERE status IN ('queued','running')").fetchall():
+                j = _job_from_dict(json.loads(r["data"]))
+                j.status, j.finished = "error", j.finished or time.time()
+                j.summary = "Error: interrupted - Checkreel was restarted while this job was waiting or running"
+                self._store(j)
+            rows = self.db.execute("SELECT data FROM jobs WHERE dismissed = 0 ORDER BY created DESC LIMIT 200").fetchall()
+        for r in reversed(rows):
+            j = _job_from_dict(json.loads(r["data"]))
+            self.jobs[j.id] = j
+            self.order.append(j.id)
 
     # ------------------------------------------------------------------- API
     def submit(self, job: Job) -> Job:
         with self.lock:
             self.jobs[job.id] = job
             self.order.append(job.id)
+        self._store(job)
         self.q.put(job.id)
         return job
 
     def list(self) -> list[dict]:
         with self.lock:
-            return [self.jobs[i].public() for i in reversed(self.order)][:100]
+            return [self.jobs[i].public() for i in reversed(self.order)][:200]
 
     def get(self, job_id: str) -> Job | None:
-        return self.jobs.get(job_id)
+        j = self.jobs.get(job_id)
+        if j:
+            return j
+        with self.lock:
+            r = self.db.execute("SELECT data FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return _job_from_dict(json.loads(r["data"])) if r else None
 
     def cancel(self, job_id: str) -> bool:
         j = self.jobs.get(job_id)
-        if not j or j.status not in ("queued", "running"):
+        if not j or j.status not in ACTIVE:
             return False
         j.cancel_requested = True
         if j.status == "queued":
             j.status = "cancelled"
+            j.summary = "Cancelled before it started"
             j.finished = time.time()
+            self._store(j)
         return True
+
+    def cancel_queued(self) -> int:
+        n = 0
+        for j in list(self.jobs.values()):
+            if j.status == "queued" and self.cancel(j.id):
+                n += 1
+        return n
+
+    def dismiss(self, statuses: set[str] | None = None, job_id: str | None = None) -> int:
+        """Hide finished jobs from the queue. They stay in the history."""
+        n = 0
+        with self.lock:
+            for jid in list(self.order):
+                j = self.jobs[jid]
+                if j.status in ACTIVE:
+                    continue
+                if (job_id and jid == job_id) or (not job_id and statuses and j.status in statuses):
+                    j.dismissed = True
+                    self.order.remove(jid)
+                    del self.jobs[jid]
+                    self.db.execute("UPDATE jobs SET dismissed = 1 WHERE id = ?", (jid,))
+                    n += 1
+            self.db.commit()
+        return n
+
+    def history(self, q: str = "", status: str = "", kind: str = "", limit: int = 100, offset: int = 0):
+        where, args = [], []
+        if q:
+            where.append("(title LIKE ? OR source LIKE ? OR dest LIKE ? OR summary LIKE ?)")
+            args += [f"%{q}%"] * 4
+        if status:
+            where.append("status = ?")
+            args.append(status)
+        if kind:
+            where.append("kind = ?")
+            args.append(kind)
+        sql_where = f"WHERE {' AND '.join(where)}" if where else ""
+        with self.lock:
+            total = self.db.execute(f"SELECT COUNT(*) FROM jobs {sql_where}", args).fetchone()[0]
+            rows = self.db.execute(f"SELECT {','.join(SUMMARY_COLS)} FROM jobs {sql_where} "
+                                   f"ORDER BY created DESC LIMIT ? OFFSET ?", args + [limit, offset]).fetchall()
+            stats = {r[0]: r[1] for r in self.db.execute("SELECT status, COUNT(*) FROM jobs GROUP BY status")}
+        items = []
+        for r in rows:
+            d = dict(r)
+            live = self.jobs.get(d["id"])
+            if live and live.status in ACTIVE:   # show live state for running jobs
+                d.update(status=live.status, summary=live.summary)
+            items.append(d)
+        return {"total": total, "items": items, "stats": stats}
 
     def report_path(self, job_id: str) -> str:
         return os.path.join(self.reports_dir, f"{job_id}.txt")
@@ -206,8 +316,7 @@ class Engine:
                     self._write_report(job)
                 except OSError as e:
                     job.messages.append(f"Could not write report: {e}")
-                with self.lock:
-                    self._save_history()
+                self._store(job)
 
     # ------------------------------------------------------------ low level
     def _progress(self, job: Job, n: int):

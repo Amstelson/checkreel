@@ -29,7 +29,7 @@ for name in ["MOVIE_FTR_F_EN-XX_51_2K_20261201_SMPTE_OV", "TRAILER_TLR_F_SK", "B
 
 # duplicate destination without overwrite -> error
 r = c.post("/api/jobs", json={"kind": "copy", "path": "usb1/TRAILER_TLR_F_SK", "dest_name": "TRAILER_TLR_F_SK"})
-j = wait(r.json()["id"]); print("\n== DUPLICATE:", j["status"], j["summary"])
+print("\n== DUPLICATE:", r.status_code, r.json().get("error"))
 
 # corrupt NAS copy, then verify on NAS
 f = [x for x in os.listdir("/tmp/t/dest/MOVIE_FTR_F_EN-XX_51_2K_20261201_SMPTE_OV") if x.startswith("wav")][0]

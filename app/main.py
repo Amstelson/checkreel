@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import base64
+import csv
+import io
+import time
 import glob
 import os
 import re
@@ -305,7 +308,17 @@ class JobRequest(BaseModel):
     path: str
     target: str = "dest"      # where to copy to: dest (NAS) | source (a drive)
     dest_folder: str = ""     # folder inside the target
-    dest_name: str = ""       # name of the new folder/file
+    dest_name: str = ""       # name of the new folder/file (single jobs only)
+    overwrite: bool = False
+
+
+class BatchRequest(BaseModel):
+    action: str               # copy | verify
+    root: str                 # where the items are
+    paths: list[str]
+    target: str = "dest"      # copy: where to
+    dest_folder: str = ""
+    zip_mode: str = "auto"    # auto (extract zipped DCPs, keep other zips) | extract | keep
     overwrite: bool = False
 
 
@@ -317,42 +330,134 @@ def stop_root(root: str, full: str) -> str:
     return drive_root_of(full) if root == "source" else os.path.realpath(DEST_DIR)
 
 
-@app.post("/api/jobs")
-def create_job(req: JobRequest):
-    src_full = resolve(req.root, req.path)
+def make_job(kind: str, root: str, path: str, target: str = "dest", dest_folder: str = "",
+             dest_name: str = "", overwrite: bool = False, pending_dests: set | None = None):
+    src_full = resolve(root, path)
     if not os.path.exists(src_full):
         raise HTTPException(404, "Source not found")
-    if req.kind == "verify":
-        job = new_job("verify", label(req.root, src_full), src_full, stop_root(req.root, src_full))
-        return engine.submit(job).public()
-    if req.kind not in ("copy", "extract"):
+    if kind == "verify":
+        return new_job("verify", label(root, src_full), src_full, stop_root(root, src_full))
+    if kind not in ("copy", "extract"):
         raise HTTPException(400, "Unknown job type")
-    if req.target not in ("dest", "source") or req.target == req.root:
-        raise HTTPException(400, "Copy from a drive to the NAS, or from the NAS to a drive")
-    if req.kind == "extract" and not (os.path.isfile(src_full) and src_full.lower().endswith(".zip")):
+    if target not in ("dest", "source"):
+        raise HTTPException(400, "Unknown destination")
+    if kind == "extract" and not (os.path.isfile(src_full) and src_full.lower().endswith(".zip")):
         raise HTTPException(400, "Extract works on .zip files only")
-    default = os.path.basename(src_full) or "NAS"
-    if req.kind == "extract":
-        default = os.path.splitext(default)[0]
-    name = clean_name(req.dest_name or default)
-    if req.target == "source" and not req.dest_folder.strip("/"):
-        raise HTTPException(400, "Choose a drive to copy to: open it in the USB drives tab and click 'Copy NAS files here'")
-    dest_parent = resolve(req.target, req.dest_folder)
+    if root == "dest" and src_full == os.path.realpath(DEST_DIR):
+        raise HTTPException(400, "Pick a folder or file, not the whole NAS folder")
+    default = os.path.basename(src_full)
+    if kind == "extract":
+        info = dcp.zip_info(src_full)
+        default = (info or {}).get("top_folder") or os.path.splitext(default)[0]
+    name = clean_name(dest_name or default)
+    if target == "source" and not dest_folder.strip("/"):
+        raise HTTPException(400, "Open a drive (or a folder on it) in the To pane first")
+    dest_parent = resolve(target, dest_folder)
     if not os.path.isdir(dest_parent):
         raise HTTPException(404, "Destination folder not found")
     if not os.access(dest_parent, os.W_OK):
-        raise HTTPException(400, "Cannot write there. If it is a USB drive: the drives are mounted read-only - "
-                                 "set read_only: false on the / mount in docker-compose.yml (see README)")
+        raise HTTPException(400, "Cannot write to the destination. For USB drives: the drives are mounted "
+                                 "read-only - set read_only: false on the / mount in docker-compose.yml")
     dest_full = os.path.join(dest_parent, name)
-    dest_label = label(req.target, dest_full)
-    if os.path.realpath(dest_full) == src_full or os.path.commonpath([dest_full, src_full]) == src_full:
+    if os.path.realpath(dest_full) == src_full or _inside(os.path.realpath(dest_parent), src_full):
         raise HTTPException(400, "Cannot copy a folder into itself")
-    for j in engine.list():
-        if j["status"] in ("queued", "running") and j.get("dest") == dest_label:
-            raise HTTPException(409, "Another job is already writing to that destination")
-    job = new_job(req.kind, label(req.root, src_full), src_full, stop_root(req.root, src_full),
-                  dest=dest_label, dest_abs=dest_full, overwrite=req.overwrite)
+    dest_label = label(target, dest_full)
+    busy = {j["dest"] for j in engine.list() if j["status"] in ("queued", "running")} | (pending_dests or set())
+    if dest_label in busy:
+        raise HTTPException(409, "Another job is already writing to that destination")
+    if os.path.exists(dest_full) and not overwrite:
+        raise HTTPException(409, f"'{name}' already exists at the destination (tick overwrite to replace it)")
+    return new_job(kind, label(root, src_full), src_full, stop_root(root, src_full),
+                   dest=dest_label, dest_abs=dest_full, overwrite=overwrite)
+
+
+@app.post("/api/jobs")
+def create_job(req: JobRequest):
+    job = make_job(req.kind, req.root, req.path, req.target, req.dest_folder, req.dest_name, req.overwrite)
     return engine.submit(job).public()
+
+
+@app.post("/api/batch")
+def create_batch(req: BatchRequest):
+    """Queue one job per selected item. Items that can't be queued are reported, the rest still go."""
+    created, errors, pending = [], [], set()
+    for path in req.paths:
+        try:
+            kind = "verify" if req.action == "verify" else "copy"
+            if kind == "copy" and path.lower().endswith(".zip") and req.zip_mode != "keep":
+                full = resolve(req.root, path)
+                if os.path.isfile(full):
+                    info = dcp.zip_info(full)
+                    if req.zip_mode == "extract" or (info and info.get("dcp")):
+                        if info and info.get("encrypted"):
+                            kind = "copy"   # can't extract, keep it as a zip
+                        else:
+                            kind = "extract"
+            job = make_job(kind, req.root, path, req.target, req.dest_folder, "", req.overwrite, pending)
+            pending.add(job.dest)
+            created.append(engine.submit(job).public())
+        except HTTPException as e:
+            errors.append({"path": path, "error": e.detail})
+    return {"created": created, "errors": errors}
+
+
+class MkdirRequest(BaseModel):
+    root: str
+    path: str = ""
+    name: str
+
+
+@app.post("/api/mkdir")
+def mkdir(req: MkdirRequest):
+    parent = os.path.realpath(DEST_DIR) if req.root == "dest" and not req.path.strip("/") else resolve(req.root, req.path)
+    name = clean_name(req.name)
+    full = os.path.join(parent, name)
+    if os.path.exists(full):
+        raise HTTPException(409, "A folder with that name already exists")
+    try:
+        os.mkdir(full)
+    except OSError as e:
+        raise HTTPException(400, f"Could not create folder: {e.strerror or e}")
+    return {"path": rel_of(req.root, full)}
+
+
+class ClearRequest(BaseModel):
+    statuses: list[str] = ["passed"]
+
+
+@app.post("/api/queue/clear")
+def clear_queue(req: ClearRequest):
+    return {"cleared": engine.dismiss(statuses=set(req.statuses))}
+
+
+@app.post("/api/queue/cancel-queued")
+def cancel_queued():
+    return {"cancelled": engine.cancel_queued()}
+
+
+@app.post("/api/jobs/{job_id}/dismiss")
+def dismiss_job(job_id: str):
+    return {"cleared": engine.dismiss(job_id=job_id)}
+
+
+@app.get("/api/history")
+def history(q: str = "", status: str = "", kind: str = "", limit: int = 100, offset: int = 0):
+    return engine.history(q.strip(), status, kind, max(1, min(limit, 500)), max(0, offset))
+
+
+@app.get("/api/history.csv")
+def history_csv(q: str = "", status: str = "", kind: str = ""):
+    rows = engine.history(q.strip(), status, kind, limit=100000)["items"]
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["date", "type", "title", "from", "to", "size_bytes", "files", "errors", "duration_s", "result", "summary", "job_id"])
+    for r in rows:
+        dur = round(r["finished"] - r["started"]) if r["finished"] and r["started"] else ""
+        w.writerow([time.strftime("%Y-%m-%d %H:%M", time.localtime(r["created"])), r["kind"], r["title"],
+                    r["source"], r["dest"] or "", r["size"], r["file_count"], r["error_count"], dur,
+                    r["status"], r["summary"], r["id"]])
+    return Response(buf.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="checkreel-history-{time.strftime("%Y%m%d")}.csv"'})
 
 
 @app.get("/api/jobs")
