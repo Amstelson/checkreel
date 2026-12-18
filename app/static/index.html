@@ -240,7 +240,7 @@ function savePanes() {
 }
 
 async function loadPane(p, keepSel = false) {
-  if (!keepSel && p.sel) p.sel.clear();
+  if (!keepSel && p.sel) { p.sel.clear(); p.anchor = null; }
   p.error = null;
   try {
     p.listing = await api(`/api/browse?root=${p.root}&path=${encodeURIComponent(p.path)}`);
@@ -276,6 +276,9 @@ function entryMeta(e) {
 
 function renderPane(p) {
   const el = $("#" + p.id), L = p.listing, isFrom = p.id === "from";
+  const key = p.root + ":" + p.path;
+  const oldList = el.querySelector(".list");
+  const keepScroll = oldList && p.renderedKey === key ? oldList.scrollTop : 0;
   const parts = p.path ? p.path.split("/") : [];
   let crumbs = `<a data-p="">${p.root === "dest" ? "NAS" : "Drives"}</a>`;
   parts.forEach((x, i) => {
@@ -326,7 +329,7 @@ function renderPane(p) {
   if (isFrom) {
     const n = p.sel.size;
     foot = n ? `<b>${n} selected</b> <span id="selSize"></span> <span style="margin-left:auto"><button class="btn small ghost" data-clear="1">Clear selection</button></span>`
-             : `Tick DCPs, folders or files to copy. Click a folder's name to open it.`;
+             : `Tick DCPs, folders or files to copy (Shift+click ticks a range). Click a folder's name to open it.`;
   } else {
     foot = (p.root === "source" && !p.path) ? `Open a drive to copy onto it`
          : `Copy into: <b>${esc(locName(p.root, p.path))}</b>`;
@@ -340,6 +343,8 @@ function renderPane(p) {
     <div class="crumbs">${crumbs}</div>
     <div class="list">${body}</div>
     <div class="pfoot">${foot}</div>`;
+  el.querySelector(".list").scrollTop = keepScroll;
+  p.renderedKey = key;
   if (isFrom) updateSelSize();
 }
 
@@ -393,9 +398,17 @@ function bindPane(p) {
     const openIt = row.dataset.dir && (p.id === "to" || t.closest("[data-open]") || (p.root === "source" && !p.path && !t.closest("input")));
     if (openIt) { p.path = p.path ? `${p.path}/${name}` : name; loadPane(p); return; }
     if (p.id === "from") {
-      p.sel.has(name) ? p.sel.delete(name) : p.sel.add(name);
-      row.classList.toggle("sel", p.sel.has(name));
-      row.querySelector("input").checked = p.sel.has(name);
+      const names = p.listing.entries.map(e => e.name);
+      const a = names.indexOf(p.anchor), b = names.indexOf(name);
+      if (ev.shiftKey && a >= 0 && b >= 0) {
+        // Shift+click: give everything between the last clicked item and this one the last item's state
+        const on = p.sel.has(p.anchor);
+        for (const n of names.slice(Math.min(a, b), Math.max(a, b) + 1)) on ? p.sel.add(n) : p.sel.delete(n);
+        window.getSelection && window.getSelection().removeAllRanges();
+      } else {
+        p.sel.has(name) ? p.sel.delete(name) : p.sel.add(name);
+        p.anchor = name;
+      }
       renderPane(p); renderAction();
     }
   });
