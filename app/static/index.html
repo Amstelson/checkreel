@@ -66,6 +66,11 @@
   .banner .t { flex: 1; }
   .pfoot { padding: 9px 14px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); background: #171a1f; min-height: 40px; display: flex; align-items: center; gap: 8px; }
   .pfoot b { color: var(--text); font-weight: 600; }
+  .pane.target { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .pane.target .pfoot { background: var(--accent-d); }
+  .pane.target .pfoot b { color: var(--accent); }
+  .actionbar .into { margin-top: 3px; font-size: 13px; color: var(--muted); }
+  .actionbar .into b { color: var(--accent); font-weight: 600; word-break: break-all; }
   .empty { padding: 30px 16px; color: var(--muted); text-align: center; }
 
   .badge { font-size: 11px; padding: 1px 7px; border-radius: 10px; border: 1px solid; white-space: nowrap; }
@@ -153,7 +158,7 @@
   </div>
 
   <div class="card actionbar">
-    <div class="what"><div class="big" id="actWhat">Tick items on the left</div><div class="small" id="actWhere"></div></div>
+    <div class="what"><div class="big" id="actWhat">Tick items on the left</div><div class="small" id="actWhere"></div><div class="into" id="actInto"></div></div>
     <label class="opt" id="zipOpt" hidden>Zips
       <select id="zipMode">
         <option value="auto">extract zipped DCPs, keep other zips</option>
@@ -161,6 +166,7 @@
         <option value="keep">keep all as .zip</option>
       </select></label>
     <label class="opt"><input type="checkbox" id="overwrite"> overwrite existing</label>
+    <button class="btn" id="btnHere" hidden title="Unpack into the same folder as the zip">Extract here</button>
     <button class="btn" id="btnVerify" disabled>Verify only</button>
     <button class="btn primary" id="btnCopy" disabled>Copy + verify &rarr;</button>
     <div class="msg" id="actMsg" hidden></div>
@@ -423,22 +429,35 @@ function renderAction() {
   const nOther = entries.length - nDcp - nZip;
   const targetOk = !(t.root === "source" && !t.path);
 
+  const zipEntries = entries.filter(e => e.kind === "zip" && e.zip && !e.zip.encrypted);
+  const into = targetOk ? `<b>${esc(locName(t.root, t.path))}</b>` : `<span style="color:var(--bad)">open a drive in the To pane first</span>`;
   if (!paths.length) {
     $("#actWhat").textContent = "Tick items on the left";
-    $("#actWhere").textContent = targetOk ? `They will be copied into ${locName(t.root, t.path)}` : "Then open a drive on the right to copy onto";
+    $("#actWhere").textContent = "";
+    $("#actInto").innerHTML = `Copy + verify goes into ${into} (the folder open in the To pane)`;
   } else {
     const parts = [];
     if (nDcp) parts.push(`${nDcp} DCP${nDcp > 1 ? "s" : ""}`);
     if (nZip) parts.push(`${nZip} zip${nZip > 1 ? "s" : ""}${nZipDcp ? ` (${nZipDcp} with DCP)` : ""}`);
     if (nOther) parts.push(`${nOther} other`);
     $("#actWhat").innerHTML = `${paths.length} item${paths.length > 1 ? "s" : ""}: ${esc(parts.join(", "))}<span id="actTotal"></span>`;
-    $("#actWhere").textContent = `${locName(f.root, f.path)}  →  ${targetOk ? locName(t.root, t.path) : "(open a drive on the right)"}` + (paths.length > 1 ? "  ·  each item becomes its own job" : "");
+    let where = `From ${locName(f.root, f.path)}` + (paths.length > 1 ? "  \u00b7  each item becomes its own job" : "");
+    if (zipEntries.length === 1 && entries.length === 1) {
+      const z = zipEntries[0];
+      where += `  \u00b7  unpacks as folder \u201c${z.zip.top_folder || z.name.replace(/\.zip$/i, "")}\u201d`;
+    }
+    $("#actWhere").textContent = where;
+    $("#actInto").innerHTML = `Copy + verify \u2192 into ${into}` +
+      (zipEntries.length ? `  \u00b7  Extract here \u2192 into <b>${esc(locName(f.root, f.path))}</b>` : "");
     updateSelSize();
   }
+  $("#to").classList.toggle("target", paths.length > 0);
   $("#zipOpt").hidden = !nZip;
   $("#btnCopy").disabled = !paths.length || !targetOk;
   $("#btnVerify").disabled = !paths.length;
   $("#btnCopy").innerHTML = paths.length > 1 ? `Copy ${paths.length} items + verify &rarr;` : `Copy + verify &rarr;`;
+  $("#btnHere").hidden = !zipEntries.length;
+  $("#btnHere").textContent = zipEntries.length > 1 ? `Extract ${zipEntries.length} zips here` : "Extract here";
 }
 
 function showMsg(html, cls) {
@@ -446,23 +465,38 @@ function showMsg(html, cls) {
   clearTimeout(showMsg.t); if (cls === "ok") showMsg.t = setTimeout(() => m.hidden = true, 6000);
 }
 
-async function submit(action) {
+async function submit(action, here = false) {
   const f = panes.from, t = panes.to;
-  const body = { action, root: f.root, paths: selectedPaths(), target: t.root, dest_folder: t.path,
+  let paths = selectedPaths();
+  const body = { action, root: f.root, paths, target: t.root, dest_folder: t.path,
                  zip_mode: $("#zipMode").value, overwrite: $("#overwrite").checked };
-  $("#btnCopy").disabled = $("#btnVerify").disabled = true;
+  if (here) {   // extract the ticked zips next to themselves
+    const zips = [...f.sel].filter(n => { const e = f.listing && f.listing.entries.find(x => x.name === n); return e && e.kind === "zip"; });
+    Object.assign(body, { paths: zips.map(n => f.path ? `${f.path}/${n}` : n), target: f.root, dest_folder: f.path, zip_mode: "extract" });
+  }
+  const destLabel = locName(body.target, body.dest_folder);
+  $("#btnCopy").disabled = $("#btnVerify").disabled = $("#btnHere").disabled = true;
   try {
     const r = await post("/api/batch", body);
-    if (r.created.length) { f.sel.clear(); renderPane(f); lastActive += r.created.length; }
-    let html = r.created.length ? `Added ${r.created.length} job${r.created.length > 1 ? "s" : ""} to the queue.` : "";
-    if (r.errors.length) html += `${html ? "<br>" : ""}Not added:<br>` + r.errors.map(e => `• ${esc(e.path.split("/").pop() || e.path)}: ${esc(e.error)}`).join("<br>");
+    if (r.created.length) {
+      const done = new Set(r.created.map(j => j.source.replace(/^(NAS|Drive):\//, "")));
+      for (const n of [...f.sel]) {
+        const pth = n === "." ? f.path : (f.path ? `${f.path}/${n}` : n);
+        if (done.has(pth)) f.sel.delete(n);
+      }
+      renderPane(f); lastActive += r.created.length;
+    }
+    let html = r.created.length ? `Added ${r.created.length} job${r.created.length > 1 ? "s" : ""} to the queue${action === "verify" ? "" : ` \u2192 into <b>${esc(destLabel)}</b>`}.` : "";
+    if (r.errors.length) html += `${html ? "<br>" : ""}Not added:<br>` + r.errors.map(e => `\u2022 ${esc(e.path.split("/").pop() || e.path)}: ${esc(e.error)}`).join("<br>");
     showMsg(html, r.errors.length ? "err" : "ok");
     pollSoon();
   } catch (e) { showMsg(esc(e.message), "err"); }
+  $("#btnHere").disabled = false;
   renderAction();
 }
 $("#btnCopy").onclick = () => submit("copy");
 $("#btnVerify").onclick = () => submit("verify");
+$("#btnHere").onclick = () => submit("copy", true);
 
 // =================================================================== queue
 let pollTimer = null, lastActive = 0;
