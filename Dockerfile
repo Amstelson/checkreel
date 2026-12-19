@@ -1,22 +1,14 @@
 FROM python:3.12-slim
 
-# Official 7-Zip console build (reads zip incl. AES, rar/rar5, 7z, multi-part sets)
-ARG TARGETARCH
-ARG SEVENZIP_VERSION=2606
+# 7-Zip from Debian: "7zip" reads zip (incl. AES), 7z and multi-part sets,
+# "7zip-rar" (from Debian's non-free section) adds RAR/RAR5.
 RUN set -eux; \
+    sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources; \
     apt-get update; \
-    apt-get install -y --no-install-recommends curl xz-utils ca-certificates; \
-    case "${TARGETARCH:-amd64}" in \
-      amd64) a=x64 ;; \
-      arm64) a=arm64 ;; \
-      *) echo "unsupported architecture: ${TARGETARCH}"; exit 1 ;; \
-    esac; \
-    mkdir /tmp/7z; \
-    curl -fsSL "https://www.7-zip.org/a/7z${SEVENZIP_VERSION}-linux-${a}.tar.xz" | tar -xJ -C /tmp/7z; \
-    install -m 0755 /tmp/7z/7zzs /usr/local/bin/7zz; \
-    rm -rf /tmp/7z; \
-    apt-get purge -y curl xz-utils; apt-get autoremove -y; rm -rf /var/lib/apt/lists/*; \
-    7zz i | head -3
+    apt-get install -y --no-install-recommends 7zip 7zip-rar; \
+    rm -rf /var/lib/apt/lists/*; \
+    7z i | head -3; \
+    7z i | grep -qi "rar5"
 
 ARG VERSION=dev
 ENV CHECKREEL_VERSION=$VERSION
