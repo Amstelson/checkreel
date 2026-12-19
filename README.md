@@ -1,6 +1,6 @@
 # Checkreel
 
-A small web app for a Synology NAS (or any Docker host) that copies DCPs, zipped DCPs and other delivery files between USB drives and the NAS, in either direction, and **verifies every copy**.
+A small web app for a Synology NAS (or any Docker host) that copies DCPs, archived DCPs (zip, rar, 7z) and other delivery files between USB drives and the NAS, in either direction, and **verifies every copy**.
 
 ## What it does
 
@@ -25,6 +25,15 @@ A small web app for a Synology NAS (or any Docker host) that copies DCPs, zipped
 - **Verify only** checks the ticked items in place.
 - **Queue**: *Clear successful* removes passed jobs, *Clear all finished* removes everything that's done, and ✕ removes a single job. Cleared jobs stay in the history.
 - **History page**: every transfer ever made, with search, filter by result or type, file details, reports and **Export CSV**.
+
+### Archives (zip, rar, 7z)
+
+- Supported: **zip** (including AES and classic password protection), **rar** (RAR4 and RAR5), **7z**, and multi-part sets (`.part1.rar`, `.7z.001`). Checkreel includes the official 7-Zip program for everything except plain zips, which it unpacks itself.
+- **Passwords**: when a ticked archive is password-protected, a password field appears next to the buttons. The password is used only for that job and kept in memory; it is never written to the history, reports or logs. Archives whose file names are hidden show "contents hidden until the password is entered".
+- **Extracting** checks the archive's own CRCs while unpacking. Every file is then read back from disk and compared, either per file against the CRC-32 stored in the archive, or as a set against 7-Zip's combined SHA-1 of everything it unpacked (for encrypted RAR5 and AES zips, which store no usable per-file CRC). A DCP inside is also checked against its PKL.
+- **Multi-part archives**: tick the first part (`.part1.rar` or `.001`); all parts must be in the same folder. A missing part is reported by name.
+- **Keep as archive**: the archive is copied and then tested with its own checksums. This needs the password if it is encrypted; otherwise the test is skipped and noted.
+- Not supported: self-extracting `.exe` archives, `.tar.gz` and other formats.
 
 ### Reference hashes it checks against
 
@@ -93,7 +102,6 @@ Instead of pulling the image, you can build it on the NAS. Copy this whole folde
 - Jobs run one at a time, in order, to avoid two copies fighting over the same USB drive. You can queue several jobs.
 - The copy runs at USB speed (roughly 100-200 MB/s for a USB 3 hard drive). The verify pass runs at NAS disk speed. Plan for about 2× the copy time in total, plus a zip test when copying a `.zip` as-is.
 - Cancelling removes the file that was in progress. Files that were already complete stay on the NAS; delete the folder or re-run the job with *overwrite* ticked.
-- Zips: password-protected zips can be copied as `.zip`, but not extracted. Zips made with Windows' built-in "Compressed folder" for files over 2 GB may use Deflate64, which can't be extracted here; copy them as `.zip` instead. Split zips (`.z01`), `.7z` and `.rar` are not supported.
 - macOS junk inside zips and on drives (`__MACOSX`, `._*`, `.DS_Store`) is skipped.
 - KDMs are not part of the DCP and are not handled here.
 

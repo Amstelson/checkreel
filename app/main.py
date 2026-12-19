@@ -16,7 +16,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
-from . import checksums, dcp
+from . import archive, checksums, dcp
 from .engine import Engine, new_job
 
 SOURCE_DIR = os.path.abspath(os.environ.get("SOURCE_DIR", "/sources"))
@@ -151,8 +151,8 @@ IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".dpx", ".exr", ".psd", "
 def file_kind(name: str) -> str:
     low = name.lower()
     ext = os.path.splitext(low)[1]
-    if ext == ".zip":
-        return "zip"
+    if archive.is_archive(name):
+        return "archive"
     if checksums.is_sidecar(name):
         return "checksum"
     if ext in VIDEO_EXT:
@@ -279,8 +279,8 @@ def browse(root: str, path: str = ""):
                                 "standard": pkg.standard if pkg else None})
             elif os.path.isfile(p):
                 e = {"name": n, "type": "file", "size": os.path.getsize(p), "kind": file_kind(n)}
-                if e["kind"] == "zip":
-                    e["zip"] = dcp.zip_info(p)
+                if e["kind"] == "archive":
+                    e["arc"] = archive.info(p)
                 entries.append(e)
         except OSError:
             continue
@@ -319,8 +319,9 @@ class BatchRequest(BaseModel):
     paths: list[str]
     target: str = "dest"      # copy: where to
     dest_folder: str = ""
-    zip_mode: str = "auto"    # auto (extract zipped DCPs, keep other zips) | extract | keep
+    zip_mode: str = "auto"    # auto (extract archives with a DCP inside, keep others) | extract | keep
     overwrite: bool = False
+    password: str = ""        # for password-protected archives; kept in memory only
 
 
 def label(root: str, full: str) -> str:
@@ -331,25 +332,38 @@ def stop_root(root: str, full: str) -> str:
     return drive_root_of(full) if root == "source" else os.path.realpath(DEST_DIR)
 
 
+def archive_stem(name: str) -> str:
+    for pat in (r"\.part0*1\.rar$", r"\.(7z|zip)\.0*1$", r"\.(zip|rar|7z)$"):
+        new = re.sub(pat, "", name, flags=re.I)
+        if new != name:
+            return new
+    return name
+
+
 def make_job(kind: str, root: str, path: str, target: str = "dest", dest_folder: str = "",
-             dest_name: str = "", overwrite: bool = False, pending_dests: set | None = None):
+             dest_name: str = "", overwrite: bool = False, pending_dests: set | None = None,
+             password: str | None = None):
     src_full = resolve(root, path)
     if not os.path.exists(src_full):
         raise HTTPException(404, "Source not found")
     if kind == "verify":
-        return new_job("verify", label(root, src_full), src_full, stop_root(root, src_full))
+        return new_job("verify", label(root, src_full), src_full, stop_root(root, src_full), password=password)
     if kind not in ("copy", "extract"):
         raise HTTPException(400, "Unknown job type")
     if target not in ("dest", "source"):
         raise HTTPException(400, "Unknown destination")
-    if kind == "extract" and not (os.path.isfile(src_full) and src_full.lower().endswith(".zip")):
-        raise HTTPException(400, "Extract works on .zip files only")
+    if kind == "extract":
+        k = archive.kind_of(os.path.basename(src_full)) if os.path.isfile(src_full) else None
+        if not k:
+            raise HTTPException(400, "Extract works on zip, rar and 7z archives only")
+        if k[1] == "part":
+            raise HTTPException(400, "This is a later part of a multi-part archive - tick the first part (.part1.rar / .001) instead")
     if root == "dest" and src_full == os.path.realpath(DEST_DIR):
         raise HTTPException(400, "Pick a folder or file, not the whole NAS folder")
     default = os.path.basename(src_full)
     if kind == "extract":
-        info = dcp.zip_info(src_full)
-        default = (info or {}).get("top_folder") or os.path.splitext(default)[0]
+        info = archive.info(src_full, password) or {}
+        default = info.get("top_folder") or archive_stem(default)
     name = clean_name(dest_name or default)
     if target == "source" and not dest_folder.strip("/"):
         raise HTTPException(400, "Open a drive (or a folder on it) in the To pane first")
@@ -369,7 +383,7 @@ def make_job(kind: str, root: str, path: str, target: str = "dest", dest_folder:
     if os.path.exists(dest_full) and not overwrite:
         raise HTTPException(409, f"'{name}' already exists at the destination (tick overwrite to replace it)")
     return new_job(kind, label(root, src_full), src_full, stop_root(root, src_full),
-                   dest=dest_label, dest_abs=dest_full, overwrite=overwrite)
+                   dest=dest_label, dest_abs=dest_full, overwrite=overwrite, password=password)
 
 
 @app.post("/api/jobs")
@@ -385,16 +399,22 @@ def create_batch(req: BatchRequest):
     for path in req.paths:
         try:
             kind = "verify" if req.action == "verify" else "copy"
-            if kind == "copy" and path.lower().endswith(".zip") and req.zip_mode != "keep":
+            k = archive.kind_of(os.path.basename(path))
+            if kind == "copy" and k and k[1] == "main" and req.zip_mode != "keep":
                 full = resolve(req.root, path)
                 if os.path.isfile(full):
-                    info = dcp.zip_info(full)
-                    if req.zip_mode == "extract" or (info and info.get("dcp")):
-                        if info and info.get("encrypted"):
-                            kind = "copy"   # can't extract, keep it as a zip
-                        else:
-                            kind = "extract"
-            job = make_job(kind, req.root, path, req.target, req.dest_folder, "", req.overwrite, pending)
+                    info = archive.info(full) or {}
+                    if info.get("names_hidden") and req.password:
+                        info = archive.info(full, req.password) or info   # look inside with the password
+                    if req.zip_mode == "extract" or info.get("dcp"):
+                        needs_pw = info.get("encrypted") or info.get("names_hidden")
+                        if needs_pw and not req.password:
+                            raise HTTPException(400, "Password-protected archive - type the password next to the buttons")
+                        if info.get("needs_7z") and not archive.available():
+                            raise HTTPException(400, "7-Zip is not installed in this container")
+                        kind = "extract"
+            job = make_job(kind, req.root, path, req.target, req.dest_folder, "", req.overwrite, pending,
+                           password=req.password or None)
             pending.add(job.dest)
             created.append(engine.submit(job).public())
         except HTTPException as e:

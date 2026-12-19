@@ -91,7 +91,8 @@
 
   /* ---------- action bar ---------- */
   .actionbar { margin: 14px 0 18px; padding: 12px 16px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-  .actionbar .what { flex: 1; min-width: 260px; }
+  .actionbar .what { flex: 1 1 100%; min-width: 0; }
+  .actionbar .controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; width: 100%; }
   .actionbar .what .big { font-size: 15px; font-weight: 600; }
   .actionbar .what .small { color: var(--muted); font-size: 12px; margin-top: 2px; word-break: break-all; }
   .opt { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
@@ -114,6 +115,7 @@
   .bar { height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; margin: 9px 0 5px; border: 1px solid var(--line); }
   .bar > div { height: 100%; background: var(--info); transition: width .5s; }
   .bar.verifying > div, .bar.testing > div { background: var(--accent); }
+  input[type=password] { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; font: inherit; }
   .stats { font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
   .summary { margin-top: 6px; font-size: 13px; }
   .summary.ok { color: var(--ok); } .summary.bad { color: var(--bad); }
@@ -159,16 +161,20 @@
 
   <div class="card actionbar">
     <div class="what"><div class="big" id="actWhat">Tick items on the left</div><div class="small" id="actWhere"></div><div class="into" id="actInto"></div></div>
-    <label class="opt" id="zipOpt" hidden>Zips
+    <div class="controls">
+    <label class="opt" id="zipOpt" hidden>Archives
       <select id="zipMode">
-        <option value="auto">extract zipped DCPs, keep other zips</option>
-        <option value="extract">extract all zips</option>
-        <option value="keep">keep all as .zip</option>
+        <option value="auto">extract ones with a DCP inside, keep others</option>
+        <option value="extract">extract all</option>
+        <option value="keep">keep all as archives</option>
       </select></label>
+    <label class="opt" id="pwOpt" hidden>&#128274;
+      <input type="password" id="arcPw" placeholder="Archive password" autocomplete="off" style="width:170px"></label>
     <label class="opt"><input type="checkbox" id="overwrite"> overwrite existing</label>
     <button class="btn" id="btnHere" hidden title="Unpack into the same folder as the zip">Extract here</button>
     <button class="btn" id="btnVerify" disabled>Verify only</button>
     <button class="btn primary" id="btnCopy" disabled>Copy + verify &rarr;</button>
+    </div>
     <div class="msg" id="actMsg" hidden></div>
   </div>
 
@@ -216,7 +222,7 @@ const dur = s => { if (s == null || isNaN(s)) return ""; s = Math.max(0, Math.ro
 const fmtDate = t => { const d = new Date(t * 1000); return d.toLocaleDateString(undefined, { day: "2-digit", month: "2-digit", year: "numeric" }) + " " + d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }); };
 const store = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
 const locName = (root, path) => (root === "dest" ? "NAS" : "Drives") + (path ? " / " + path.split("/").join(" / ") : "");
-const ICO = { drive: "&#128189;", dcp: "&#127902;", dir: "&#128193;", zip: "&#128230;", video: "&#127916;", audio: "&#127925;", image: "&#128444;", checksum: "&#128273;", file: "&#128196;" };
+const ICO = { drive: "&#128189;", dcp: "&#127902;", dir: "&#128193;", zip: "&#128230;", archive: "&#128230;", video: "&#127916;", audio: "&#127925;", image: "&#128444;", checksum: "&#128273;", file: "&#128196;" };
 
 async function api(url, opts) {
   const r = await fetch(url, opts);
@@ -262,13 +268,17 @@ function entryMeta(e) {
   let sub = "", badge = "";
   if (e.type === "dir") {
     if (e.dcp) { sub = e.titles.join(" · ") || "untitled"; badge = `<span class="badge b-dcp">DCP ${esc(e.standard)}</span>`; }
-  } else if (e.kind === "zip") {
-    const z = e.zip;
-    if (!z) badge = `<span class="badge b-bad">ZIP unreadable</span>`;
+  } else if (e.kind === "archive") {
+    const a = e.arc;
+    if (!a) badge = `<span class="badge b-bad">unreadable</span>`;
+    else if (a.part) { badge = `<span class="badge b-mut">${a.fmt.toUpperCase()} part</span>`; sub = "part of a multi-part archive - tick the first part to extract"; }
     else {
-      badge = z.dcp ? `<span class="badge b-dcp">ZIP · DCP</span>` : `<span class="badge b-mut">ZIP</span>`;
-      sub = z.dcp && z.titles.length ? z.titles.join(" · ") : `${z.files} file(s), ${human(z.size)} unpacked`;
-      if (z.encrypted) badge += ` <span class="badge b-bad">password</span>`;
+      const F = a.fmt.toUpperCase();
+      badge = a.dcp ? `<span class="badge b-dcp">${F} \u00b7 DCP</span>` : `<span class="badge b-mut">${F}</span>`;
+      if (a.names_hidden) sub = "contents hidden until the password is entered";
+      else if (a.error) { sub = a.error; badge += ` <span class="badge b-bad">problem</span>`; }
+      else sub = a.dcp && a.titles.length ? a.titles.join(" \u00b7 ") : `${a.files} file(s), ${human(a.size)} unpacked`;
+      if (a.encrypted || a.names_hidden) badge += ` <span class="badge b-bad">&#128274; password</span>`;
     }
   } else if (e.kind === "checksum") badge = `<span class="badge b-ok">checksums</span>`;
   return { sub, badge };
@@ -437,12 +447,13 @@ function renderAction() {
   const L = f.listing;
   const entries = L ? [...f.sel].map(n => n === "." ? { type: "dir", dcp: true } : L.entries.find(e => e.name === n)).filter(Boolean) : [];
   const nDcp = entries.filter(e => e.dcp).length;
-  const nZip = entries.filter(e => e.kind === "zip").length;
-  const nZipDcp = entries.filter(e => e.kind === "zip" && e.zip && e.zip.dcp).length;
+  const nZip = entries.filter(e => e.kind === "archive").length;
+  const nZipDcp = entries.filter(e => e.kind === "archive" && e.arc && e.arc.dcp).length;
   const nOther = entries.length - nDcp - nZip;
   const targetOk = !(t.root === "source" && !t.path);
 
-  const zipEntries = entries.filter(e => e.kind === "zip" && e.zip && !e.zip.encrypted);
+  const zipEntries = entries.filter(e => e.kind === "archive" && e.arc && !e.arc.part && (!e.arc.error || e.arc.names_hidden));
+  const needPw = entries.some(e => e.kind === "archive" && e.arc && (e.arc.encrypted || e.arc.names_hidden));
   const into = targetOk ? `<b>${esc(locName(t.root, t.path))}</b>` : `<span style="color:var(--bad)">open a drive in the To pane first</span>`;
   if (!paths.length) {
     $("#actWhat").textContent = "Tick items on the left";
@@ -451,13 +462,13 @@ function renderAction() {
   } else {
     const parts = [];
     if (nDcp) parts.push(`${nDcp} DCP${nDcp > 1 ? "s" : ""}`);
-    if (nZip) parts.push(`${nZip} zip${nZip > 1 ? "s" : ""}${nZipDcp ? ` (${nZipDcp} with DCP)` : ""}`);
+    if (nZip) parts.push(`${nZip} archive${nZip > 1 ? "s" : ""}${nZipDcp ? ` (${nZipDcp} with DCP)` : ""}`);
     if (nOther) parts.push(`${nOther} other`);
     $("#actWhat").innerHTML = `${paths.length} item${paths.length > 1 ? "s" : ""}: ${esc(parts.join(", "))}<span id="actTotal"></span>`;
     let where = `From ${locName(f.root, f.path)}` + (paths.length > 1 ? "  \u00b7  each item becomes its own job" : "");
     if (zipEntries.length === 1 && entries.length === 1) {
       const z = zipEntries[0];
-      where += `  \u00b7  unpacks as folder \u201c${z.zip.top_folder || z.name.replace(/\.zip$/i, "")}\u201d`;
+      where += `  \u00b7  unpacks as folder \u201c${z.arc.top_folder || z.name.replace(/\.part0*1\.rar$|\.(7z|zip)\.0*1$|\.(zip|rar|7z)$/i, "")}\u201d`;
     }
     $("#actWhere").textContent = where;
     $("#actInto").innerHTML = `Copy + verify \u2192 into ${into}` +
@@ -470,7 +481,8 @@ function renderAction() {
   $("#btnVerify").disabled = !paths.length;
   $("#btnCopy").innerHTML = paths.length > 1 ? `Copy ${paths.length} items + verify &rarr;` : `Copy + verify &rarr;`;
   $("#btnHere").hidden = !zipEntries.length;
-  $("#btnHere").textContent = zipEntries.length > 1 ? `Extract ${zipEntries.length} zips here` : "Extract here";
+  $("#btnHere").textContent = zipEntries.length > 1 ? `Extract ${zipEntries.length} archives here` : "Extract here";
+  $("#pwOpt").hidden = !needPw;
 }
 
 function showMsg(html, cls) {
@@ -482,9 +494,9 @@ async function submit(action, here = false) {
   const f = panes.from, t = panes.to;
   let paths = selectedPaths();
   const body = { action, root: f.root, paths, target: t.root, dest_folder: t.path,
-                 zip_mode: $("#zipMode").value, overwrite: $("#overwrite").checked };
+                 zip_mode: $("#zipMode").value, overwrite: $("#overwrite").checked, password: $("#arcPw").value };
   if (here) {   // extract the ticked zips next to themselves
-    const zips = [...f.sel].filter(n => { const e = f.listing && f.listing.entries.find(x => x.name === n); return e && e.kind === "zip"; });
+    const zips = [...f.sel].filter(n => { const e = f.listing && f.listing.entries.find(x => x.name === n); return e && e.kind === "archive" && e.arc && !e.arc.part; });
     Object.assign(body, { paths: zips.map(n => f.path ? `${f.path}/${n}` : n), target: f.root, dest_folder: f.path, zip_mode: "extract" });
   }
   const destLabel = locName(body.target, body.dest_folder);
@@ -565,7 +577,7 @@ async function renderJobs(jobs) {
     let body = "";
     if (j.status === "running") {
       const left = j.speed > 0 ? (j.bytes_total - j.bytes_done) / j.speed : null;
-      body = `<div class="bar ${j.phase === "verifying" ? "verifying" : j.phase === "testing zip" ? "testing" : ""}"><div style="width:${pct.toFixed(1)}%"></div></div>
+      body = `<div class="bar ${j.phase === "verifying" ? "verifying" : j.phase === "testing archive" ? "testing" : ""}"><div style="width:${pct.toFixed(1)}%"></div></div>
         <div class="stats"><span>${esc(j.phase)} · ${pct.toFixed(1)}% overall</span><span>${human(j.speed)}/s</span>
         ${left != null ? `<span>~${dur(left)} left</span>` : ""}<span style="word-break:break-all">${esc(j.current_file)}</span></div>`;
     } else if (j.summary) {
