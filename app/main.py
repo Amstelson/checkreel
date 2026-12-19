@@ -11,6 +11,9 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
@@ -250,6 +253,50 @@ def diagnostics():
     return "\n".join(out) + "\n"
 
 
+_POOL = ThreadPoolExecutor(max_workers=8)
+_pkg_cache: dict = {}
+_pkg_lock = threading.Lock()
+
+
+def pkg_summary(folder: str) -> dict | None:
+    """Title and standard of a DCP folder, cached until its ASSETMAP changes."""
+    am = dcp.find_assetmap(folder)
+    if not am:
+        return None
+    try:
+        st = os.stat(am)
+    except OSError:
+        return None
+    key = (folder, st.st_mtime_ns, st.st_size)
+    with _pkg_lock:
+        if key in _pkg_cache:
+            return _pkg_cache[key]
+    pkg = dcp.parse_package(folder)
+    res = {"standard": pkg.standard, "titles": pkg.titles} if pkg else None
+    with _pkg_lock:
+        if len(_pkg_cache) > 5000:
+            _pkg_cache.clear()
+        _pkg_cache[key] = res
+    return res
+
+
+def _inspect_entry(full: str, n: str) -> dict | None:
+    p = os.path.join(full, n)
+    try:
+        if os.path.isdir(p):
+            pkg = pkg_summary(p)
+            return {"name": n, "type": "dir", "dcp": bool(pkg),
+                    "titles": pkg["titles"] if pkg else [], "standard": pkg["standard"] if pkg else None}
+        if os.path.isfile(p):
+            e = {"name": n, "type": "file", "size": os.path.getsize(p), "kind": file_kind(n)}
+            if e["kind"] == "archive":
+                e["arc"] = archive.info(p)
+            return e
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
 @app.get("/api/browse")
 def browse(root: str, path: str = ""):
     if root == "source" and not path.strip("/"):
@@ -267,31 +314,18 @@ def browse(root: str, path: str = ""):
         names = sorted(os.listdir(full), key=str.lower)
     except OSError as e:
         raise HTTPException(500, f"Cannot read folder: {e}")
-    for n in names:
-        if n.startswith(".") or n in ("@eaDir", "#recycle", "#snapshot") or n.endswith(".checkreel-partial"):
-            continue
-        p = os.path.join(full, n)
-        try:
-            if os.path.isdir(p):
-                pkg = dcp.parse_package(p) if dcp.is_package(p) else None
-                entries.append({"name": n, "type": "dir", "dcp": bool(pkg),
-                                "titles": pkg.titles if pkg else [],
-                                "standard": pkg.standard if pkg else None})
-            elif os.path.isfile(p):
-                e = {"name": n, "type": "file", "size": os.path.getsize(p), "kind": file_kind(n)}
-                if e["kind"] == "archive":
-                    e["arc"] = archive.info(p)
-                entries.append(e)
-        except OSError:
-            continue
-    here = dcp.parse_package(full) if dcp.is_package(full) else None
+    names = [n for n in names if not (n.startswith(".") or n in ("@eaDir", "#recycle", "#snapshot")
+                                      or n.endswith(".checkreel-partial"))]
+    # DCP titles and archive contents are read in parallel (and cached), so big folders open faster
+    entries = [e for e in _POOL.map(lambda n: _inspect_entry(full, n), names) if e]
+    here = pkg_summary(full)
     entries.sort(key=lambda e: (e["type"] != "dir", not e.get("dcp"), e["name"].lower()))
     return {
         "root": root,
         "path": rel_of(root, full),
         "entries": entries,
         "here_is_dcp": bool(here),
-        "here": here.to_dict() if here else None,
+        "here": here,
     }
 
 

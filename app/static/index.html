@@ -33,7 +33,15 @@
   .swap:hover { border-color: var(--accent); color: var(--accent); }
   @media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .mid { padding: 8px 0; } .swap { transform: rotate(90deg); } }
 
-  .pane { display: flex; flex-direction: column; min-height: 420px; }
+  .pane { display: flex; flex-direction: column; min-height: 420px; position: relative; }
+  .loading { position: absolute; left: 0; right: 0; z-index: 3; background: rgba(17,19,23,.78); display: flex; justify-content: center; align-items: flex-start; padding-top: 60px; color: var(--text); font-size: 14px; }
+  .loading .box { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 14px 20px; box-shadow: 0 8px 30px rgba(0,0,0,.45); display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: 80%; }
+  .loading .l1 { display: flex; align-items: center; gap: 10px; }
+  .loading .l2 { color: var(--muted); font-size: 12px; min-height: 16px; }
+  .spin { display: inline-block; width: 18px; height: 18px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; flex: none; }
+  .spin.sm { width: 14px; height: 14px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .row.opening { background: var(--panel2); }
   .phead { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
   .plabel { font-size: 12px; font-weight: 700; letter-spacing: 1px; color: var(--muted); width: 40px; }
   .seg { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
@@ -245,15 +253,39 @@ function savePanes() {
   store.set("paneTo", { root: panes.to.root, path: panes.to.path });
 }
 
-async function loadPane(p, keepSel = false) {
+function showLoading(p, label) {
+  const el = $("#" + p.id), list = el.querySelector(".list");
+  clearInterval(p.loadTimer);
+  el.querySelector(".loading")?.remove();
+  if (!list) return;
+  const ov = document.createElement("div");
+  ov.className = "loading";
+  ov.style.top = list.offsetTop + "px";
+  ov.style.height = list.offsetHeight + "px";
+  ov.innerHTML = `<div class="box"><div class="l1"><span class="spin"></span><span>${label ? `Opening <b>${esc(label)}</b>\u2026` : "Loading\u2026"}</span></div><div class="l2"></div></div>`;
+  el.appendChild(ov);
+  const t0 = Date.now();
+  p.loadTimer = setInterval(() => {
+    const s = Math.round((Date.now() - t0) / 1000);
+    if (s >= 2) ov.querySelector(".l2").textContent = `Reading DCP titles and archive contents\u2026 ${s} s`;
+  }, 500);
+}
+
+async function loadPane(p, keepSel = false, label = null, quiet = false) {
   if (!keepSel && p.sel) { p.sel.clear(); p.anchor = null; }
   p.error = null;
+  const token = p.req = (p.req || 0) + 1;      // a newer click wins over a slower, older one
+  if (!quiet) showLoading(p, label);
+  let listing = null, error = null;
   try {
-    p.listing = await api(`/api/browse?root=${p.root}&path=${encodeURIComponent(p.path)}`);
-  } catch (e) {
-    p.listing = null; p.error = e.message;
-    if (p.path) { p.path = ""; savePanes(); return loadPane(p); }   // folder vanished (drive unplugged): go back to top
-  }
+    listing = await api(`/api/browse?root=${p.root}&path=${encodeURIComponent(p.path)}`);
+  } catch (e) { error = e.message; }
+  if (token !== p.req) return;
+  clearInterval(p.loadTimer);
+  if (error) {
+    p.listing = null; p.error = error;
+    if (p.path) { p.path = ""; savePanes(); return loadPane(p, false, p.root === "dest" ? "NAS" : "Drives"); }   // folder vanished (drive unplugged)
+  } else p.listing = listing;
   savePanes();
   renderPane(p);
   renderAction();
@@ -387,15 +419,15 @@ function bindPane(p) {
     const t = ev.target;
     if (t.closest(".seg button")) {
       const r = t.closest(".seg button").dataset.root;
-      if (r !== p.root) { p.root = r; p.path = ""; loadPane(p); }
+      if (r !== p.root) { p.root = r; p.path = ""; loadPane(p, false, r === "dest" ? "NAS" : "Drives"); }
       return;
     }
-    if (t.closest("[data-refresh]")) { sizeCache.clear(); loadPane(p, true); return; }
+    if (t.closest("[data-refresh]")) { sizeCache.clear(); loadPane(p, true, (p.path.split("/").pop()) || (p.root === "dest" ? "NAS" : "Drives")); return; }
     if (t.closest("[data-mkdir]")) { newFolder(p); return; }
     if (t.closest("[data-clear]")) { p.sel.clear(); renderPane(p); renderAction(); return; }
     if (t.closest("[data-selhere]")) { p.sel.has(".") ? p.sel.delete(".") : p.sel.add("."); renderPane(p); renderAction(); return; }
     const a = t.closest(".crumbs a");
-    if (a) { p.path = a.dataset.p; loadPane(p); return; }
+    if (a) { p.path = a.dataset.p; loadPane(p, false, p.path.split("/").pop() || (p.root === "dest" ? "NAS" : "Drives")); return; }
     if (t.closest("[data-all]")) {
       const all = p.listing.entries.map(e => e.name);
       const every = all.every(n => p.sel.has(n));
@@ -406,7 +438,11 @@ function bindPane(p) {
     if (!row) return;
     const name = row.dataset.name;
     const openIt = row.dataset.dir && (p.id === "to" || t.closest("[data-open]") || (p.root === "source" && !p.path && !t.closest("input")));
-    if (openIt) { p.path = p.path ? `${p.path}/${name}` : name; loadPane(p); return; }
+    if (openIt) {
+      row.classList.add("opening");
+      const chev = row.querySelector(".chev"); if (chev) chev.innerHTML = '<span class="spin sm"></span>';
+      p.path = p.path ? `${p.path}/${name}` : name; loadPane(p, false, name); return;
+    }
     if (p.id === "from") {
       const names = p.listing.entries.map(e => e.name);
       const a = names.indexOf(p.anchor), b = names.indexOf(name);
@@ -540,7 +576,7 @@ async function poll() {
   if (route() === "t") await renderJobs(jobs);
   const nActive = jobs.filter(j => j.status === "running" || j.status === "queued").length;
   const active = nActive > 0;
-  if (nActive < lastActive && route() === "t") { sizeCache.clear(); loadPane(panes.to, true); loadPane(panes.from, true); }
+  if (nActive < lastActive && route() === "t") { sizeCache.clear(); loadPane(panes.to, true, null, true); loadPane(panes.from, true, null, true); }
   lastActive = nActive;
   pollTimer = setTimeout(poll, active ? 1000 : 4000);
   if (!active) refreshSpace();
